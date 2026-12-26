@@ -7,6 +7,8 @@ import type { Page } from "@playwright/test";
 const KEY = "AIzaSyB7Qk2mL0pX4vT9sW1cE8rN6yH3f9a";
 
 async function toKey(page: Page) {
+  // Offline is preselected (4.1 · 43), so Online is one click away.
+  await page.getByRole("radio", { name: /Online/ }).click();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Choose your Online provider").waitFor();
 }
@@ -20,6 +22,21 @@ async function toModel(page: Page) {
 async function submitKey(page: Page, key: string) {
   await page.getByLabel("Paste it here").fill(key);
   await page.getByRole("button", { name: "Continue" }).click();
+}
+
+/** Try it out (4.1 · 25) comes before the last step; Skip passes it. */
+async function pastTry(page: Page) {
+  await page.getByText("Say hello").waitFor();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
+  await page.getByText("You're all set").waitFor();
+}
+
+/** Offline with the model in, on to Try it out. */
+async function toTry(page: Page) {
+  await toModel(page);
+  await page.getByText("Installed").waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByText("Say hello").waitFor();
 }
 
 const states: Record<string, { query: string; go: (page: Page) => Promise<void> }> = {
@@ -63,7 +80,7 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
     query: "download=hold:312",
     go: async (page) => {
       await toModel(page);
-      await page.getByText("312 of 700 MB").waitFor();
+      await page.getByText("312 of 632 MB").waitFor();
     },
   },
   "download-failed": {
@@ -80,12 +97,54 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
       await page.getByText("Installed").waitFor();
     },
   },
+  // 4.1 · 25, Try it out: the mic test waits for a voice, offers the mic list after the silence,
+  // and the try shows what was typed. The level is held still so the bars shoot the same each time.
+  "try-listening": {
+    query: "download=done&level=0",
+    go: async (page) => {
+      await page.clock.install();
+      await toTry(page);
+      await page.getByText("Listening…").waitFor();
+    },
+  },
+  "try-heard": {
+    query: "download=done&level=0.55",
+    go: async (page) => {
+      await toTry(page);
+      await page.getByText("We can hear you").waitFor();
+    },
+  },
+  "try-silent": {
+    query: "download=done&level=0",
+    go: async (page) => {
+      await page.clock.install();
+      await toTry(page);
+      await page.clock.runFor(5000);
+      await page.getByText("We can't hear you. Try another microphone:").waitFor();
+    },
+  },
+  try: {
+    query: "download=done&level=0.55",
+    go: async (page) => {
+      await toTry(page);
+      await page.getByText("We can hear you").waitFor();
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText("Hold these keys, say this, then let go:").waitFor();
+    },
+  },
+  "try-done": {
+    query: "download=done&level=0.55&tried=auto",
+    go: async (page) => {
+      await toTry(page);
+      await page.getByText(/That's it/).waitFor();
+    },
+  },
   ready: {
     query: "key=works&checkDelay=0",
     go: async (page) => {
       await toKey(page);
       await submitKey(page, KEY);
-      await page.getByText("You're all set").waitFor();
+      await pastTry(page);
     },
   },
   // VED-70: changing a hold on the hotkey step. A refused combination shows its hint in the row
@@ -95,7 +154,7 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
     go: async (page) => {
       await toKey(page);
       await submitKey(page, KEY);
-      await page.getByText("You're all set").waitFor();
+      await pastTry(page);
       await page.getByRole("button", { name: "Change talk keys" }).click();
       await page.keyboard.down("Meta");
       await page.keyboard.down("l");
@@ -109,14 +168,7 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
     go: async (page) => {
       await toKey(page);
       await submitKey(page, KEY);
-      await page.getByText("You're all set").waitFor();
-      // Ctrl + Shift is the rewrite default, so move that first (Core refuses the same keys twice).
-      await page.getByRole("button", { name: "Change rewrite keys" }).click();
-      await page.keyboard.down("Control");
-      await page.keyboard.down("Alt");
-      await page.keyboard.up("Alt");
-      await page.keyboard.up("Control");
-      await page.getByText("Hold Left Ctrl + Left Alt to rewrite").waitFor();
+      await pastTry(page);
       await page.getByRole("button", { name: "Change talk keys" }).click();
       await page.keyboard.down("Control");
       await page.keyboard.down("Shift");
@@ -125,14 +177,15 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
       await page.getByText(/Windows may switch the input language/).waitFor();
     },
   },
-  // VED-74: several keyboard layouts are installed, so the Rewrite default (Left Ctrl + Left Shift)
-  // says it also switches the language. A notice in the row, not a blocker.
+  // VED-74: several keyboard layouts are installed and the Rewrite keys are 4.0's Ctrl + Shift, so
+  // the row says they also switch the language. A notice in the row, not a blocker. The 4.1 default
+  // (Win + Alt) never warns (4.1 · 43).
   "ready-language-conflict": {
-    query: "key=works&checkDelay=0&languages=many",
+    query: "key=works&checkDelay=0&languages=many&rewrite=ctrlShift",
     go: async (page) => {
       await toKey(page);
       await submitKey(page, KEY);
-      await page.getByText("You're all set").waitFor();
+      await pastTry(page);
       await page.getByText(/also switches your keyboard language/).waitFor();
     },
   },
@@ -141,7 +194,7 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
     go: async (page) => {
       await toKey(page);
       await page.getByRole("button", { name: "Skip for now" }).click();
-      await page.getByText("You're all set").waitFor();
+      await pastTry(page);
     },
   },
   "ready-model-skipped": {
@@ -149,7 +202,7 @@ const states: Record<string, { query: string; go: (page: Page) => Promise<void> 
     go: async (page) => {
       await toModel(page);
       await page.getByRole("button", { name: "Skip for now" }).click();
-      await page.getByText("You're all set").waitFor();
+      await pastTry(page);
     },
   },
 };

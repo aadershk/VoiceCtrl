@@ -19,21 +19,29 @@ internal sealed class DictationSettingsCommands : IDisposable
     private readonly MicrophoneCatalog _microphones;
     private readonly InputThread _input;
     private readonly PasteAgainHotkey _pasteAgain;
+    private readonly SavedRewriteHotkeys _savedRewrites;
     private readonly SynchronizationContext _ui;
     private readonly MicrophoneLevelPreview _preview = new();
     private SurfaceForm? _surface;
     private KeyCapture? _capture;
     private TaskCompletionSource<KeyCaptureOutcome>? _captureDone;
+
+    /// <summary>A Saved rewrite editor's "Change" (4.1 · 19): the rewrite being edited, and where the
+    /// chosen chord goes back to.</summary>
+    private int? _savedRewriteIndex;
+    private TaskCompletionSource<SavedRewriteKeyCapture>? _savedRewriteKeyDone;
     private bool _previewOn;
     private bool _previewing;
     private string? _previewDevice;
 
-    public DictationSettingsCommands(SettingsStore settings, MicrophoneCatalog microphones, InputThread input, PasteAgainHotkey pasteAgain, SynchronizationContext ui)
+    public DictationSettingsCommands(
+        SettingsStore settings, MicrophoneCatalog microphones, InputThread input, PasteAgainHotkey pasteAgain, SavedRewriteHotkeys savedRewrites, SynchronizationContext ui)
     {
         _settings = settings;
         _microphones = microphones;
         _input = input;
         _pasteAgain = pasteAgain;
+        _savedRewrites = savedRewrites;
         _ui = ui;
 
         _settings.DictationChanged += OnDictationChanged;
@@ -62,6 +70,30 @@ internal sealed class DictationSettingsCommands : IDisposable
         dispatcher.Handle<SetPressEnter>(args =>
         {
             _settings.Update(s => s with { Dictation = s.Dictation with { PressEnter = args.On } });
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<SetSpokenSymbols>(args =>
+        {
+            _settings.Update(s => s with { Dictation = s.Dictation with { SpokenSymbols = args.On } });
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<SetLearnWords>(args =>
+        {
+            _settings.Update(s => s with { Dictation = s.Dictation with { LearnWords = args.On } });
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<SetNamesFromScreen>(args =>
+        {
+            _settings.Update(s => s with { Dictation = s.Dictation with { NamesFromScreen = args.On } });
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<SetPasteWhereIStarted>(args =>
+        {
+            _settings.Update(s => s with { Dictation = s.Dictation with { PasteWhereIStarted = args.On } });
             return Task.CompletedTask;
         });
 
@@ -108,26 +140,34 @@ internal sealed class DictationSettingsCommands : IDisposable
 
         dispatcher.Handle<CaptureKey, KeyCaptureOutcome>(args =>
         {
-            if (!Enum.IsDefined(args.Target))
+            // A Saved rewrite's key goes back to its editor: settings.captureSavedRewriteKey.
+            if (!Enum.IsDefined(args.Target) || args.Target == KeyCaptureTarget.SavedRewrite)
             {
                 throw new BridgeCommandException("bad_args", "Unknown key.");
             }
 
-            // One row listens at a time; starting another ends the first.
-            EndCapture(saved: false, warning: null);
-
-            // Listening swallows every key on the PC, so only ever while the Hub or Setup is in
-            // front, where the user can see "Press a key" and Deactivate ends it.
-            if (_surface is null || NativeMethods.GetForegroundWindow() != _surface.Handle)
+            if (!StartCapture(args.Target, savedRewriteIndex: null))
             {
                 return Task.FromResult(new KeyCaptureOutcome(Saved: false, Warning: null));
             }
 
-            _capture = new KeyCapture(args.Target, _settings.Current.Dictation);
             _captureDone = new TaskCompletionSource<KeyCaptureOutcome>();
-            _input.SetCapturing(true);
             return _captureDone.Task;
         });
+
+        dispatcher.Handle<CaptureSavedRewriteKey, SavedRewriteKeyCapture>(args =>
+        {
+            if (!StartCapture(KeyCaptureTarget.SavedRewrite, args.Index))
+            {
+                return Task.FromResult(new SavedRewriteKeyCapture(Key: null, Warning: null));
+            }
+
+            _savedRewriteIndex = args.Index;
+            _savedRewriteKeyDone = new TaskCompletionSource<SavedRewriteKeyCapture>();
+            return _savedRewriteKeyDone.Task;
+        });
+
+        SavedRewriteCommands.Register(dispatcher, _settings);
 
         dispatcher.Handle<CancelKeyCapture>(_ =>
         {
@@ -167,7 +207,26 @@ internal sealed class DictationSettingsCommands : IDisposable
         };
     }
 
-    private DictationSettingsView CurrentView() => DictationSettingsView.From(_settings.Current.Dictation, _pasteAgain.IsTaken, HasSeveralInputLanguages());
+    private DictationSettingsView CurrentView() =>
+        DictationSettingsView.From(_settings.Current.Dictation, _pasteAgain.IsTaken, HasSeveralInputLanguages(), _savedRewrites.Taken);
+
+    /// <summary>Starts listening for a key; false when the Hub or Setup isn't in front.</summary>
+    private bool StartCapture(KeyCaptureTarget target, int? savedRewriteIndex)
+    {
+        // One row listens at a time; starting another ends the first.
+        EndCapture(saved: false, warning: null);
+
+        // Listening swallows every key on the PC, so only ever while the Hub or Setup is in
+        // front, where the user can see "Press a key" and Deactivate ends it.
+        if (_surface is null || NativeMethods.GetForegroundWindow() != _surface.Handle)
+        {
+            return false;
+        }
+
+        _capture = new KeyCapture(target, _settings.Current.Dictation, savedRewriteIndex);
+        _input.SetCapturing(true);
+        return true;
+    }
 
     /// <summary>Windows only switches the input language with Ctrl + Shift or Alt + Shift when two or
     /// more layouts are installed, so the conflict notice depends on it.</summary>
@@ -219,6 +278,21 @@ internal sealed class DictationSettingsCommands : IDisposable
 
     private void Save(KeyCapture capture, KeyCaptureStep step)
     {
+        if (capture.Target == KeyCaptureTarget.SavedRewrite)
+        {
+            // Nothing is saved yet: the editor holds the chord until "Save rewrite". Another app's
+            // key is caught now, while the user is still pressing keys.
+            if (!_savedRewrites.IsFree(step.Chord!, _savedRewriteIndex))
+            {
+                capture.Reset();
+                _surface?.Post(new KeyCaptureHint(KeyCapture.TakenHint(step.Chord!)));
+                return;
+            }
+
+            EndCapture(saved: true, step.Warning, step.Chord);
+            return;
+        }
+
         DictationSection result = step.Result!;
         if (capture.Target == KeyCaptureTarget.PasteAgain && !_pasteAgain.TryRegister(result.PasteAgain))
         {
@@ -238,7 +312,7 @@ internal sealed class DictationSettingsCommands : IDisposable
         EndCapture(saved: true, step.Warning);
     }
 
-    private void EndCapture(bool saved, string? warning)
+    private void EndCapture(bool saved, string? warning, PasteAgainKey? chord = null)
     {
         if (_capture is null)
         {
@@ -249,6 +323,9 @@ internal sealed class DictationSettingsCommands : IDisposable
         _input.SetCapturing(false);
         _captureDone?.TrySetResult(new KeyCaptureOutcome(saved, warning));
         _captureDone = null;
+        _savedRewriteKeyDone?.TrySetResult(new SavedRewriteKeyCapture(saved && chord is not null ? SavedRewriteKey.From(chord) : null, warning));
+        _savedRewriteKeyDone = null;
+        _savedRewriteIndex = null;
     }
 
     // Raised on the thread that saved: the UI thread for every Dictation-section change.

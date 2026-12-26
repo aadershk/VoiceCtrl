@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import type { OfflinePack, TranscriptionSettingsView } from "../../bridge/contracts.g";
 import { Button, Menu, MenuAnchor, MenuItem, MenuSeparator, ProgressBar } from "../../design/components";
 import { downloadPercent } from "../../setup/format";
-import { PACK_NAMES, packFraction, packMenuLabel } from "./packs";
+import { NEW_MODEL_NAMES, PACK_NAMES, packFraction, packMenuLabel } from "./packs";
 
 export interface OfflineModelsControlProps {
   view: TranscriptionSettingsView;
   /** Opens the menu on arrival, so a Quick Find landing lands on something usable. */
   landing: boolean;
   onPick: (pack: OfflinePack) => void;
+  /** Try again for 4.1's model of the installed pack, which replaces 4.0's (4.1 · 35). */
+  onUpgrade: () => void;
   onCancel: () => void;
 }
 
@@ -17,7 +19,7 @@ export interface OfflineModelsControlProps {
  * then a bar with the percentage and Cancel while it downloads, or Try again if it stopped. The
  * English model from Setup is always there; picking another pack replaces the installed one.
  */
-export function OfflineModelsControl({ view, landing, onPick, onCancel }: OfflineModelsControlProps) {
+export function OfflineModelsControl({ view, landing, onPick, onUpgrade, onCancel }: OfflineModelsControlProps) {
   const [open, setOpen] = useState(false);
   const pickRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -36,12 +38,14 @@ export function OfflineModelsControl({ view, landing, onPick, onCancel }: Offlin
   }, [busy]);
 
   if (view.downloadingPack !== null && view.download !== null) {
-    const name = PACK_NAMES[view.downloadingPack];
+    // The installed pack downloading again is its 4.1 model, replacing the 4.0 one that keeps running.
+    const upgrading = view.downloadingPack === view.installedPack;
+    const name = upgrading ? `the ${NEW_MODEL_NAMES[view.downloadingPack].replace(/^New /, "new ")}` : PACK_NAMES[view.downloadingPack];
     const failed = view.download.state === "failed";
     return (
       <>
         {failed ? (
-          <Button size="sm" aria-label={`Try ${name} again`} onClick={() => onPick(view.downloadingPack as OfflinePack)}>
+          <Button size="sm" aria-label={`Try ${name} again`} onClick={() => (upgrading ? onUpgrade() : onPick(view.downloadingPack as OfflinePack))}>
             Try again
           </Button>
         ) : (

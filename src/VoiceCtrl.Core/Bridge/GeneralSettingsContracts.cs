@@ -10,15 +10,13 @@ namespace VoiceCtrl.Core.Bridge;
 /// <param name="SoundCues">dictation.soundCues.</param>
 /// <param name="OverlayDock">Follows a drag of the Overlay too.</param>
 /// <param name="Updates">The Automatic updates row.</param>
-/// <param name="EngineRecord">privacy.engineRecord: the opt-in, local record of what the voice engine did.</param>
 public sealed record GeneralSettingsView(
     bool SoundCues,
     OverlayDock OverlayDock,
     bool AlwaysShowOverlay,
     KeepDictations KeepDictations,
     bool StartWithWindows,
-    UpdateView Updates,
-    bool EngineRecord);
+    UpdateView Updates);
 
 [BridgeCommand("settings.getGeneral", Result = typeof(GeneralSettingsView))]
 public sealed record GetGeneralSettings;
@@ -27,6 +25,11 @@ public sealed record GetGeneralSettings;
 /// an update check or download moved on.</summary>
 [BridgeEvent("settings.general")]
 public sealed record GeneralSettingsChanged(GeneralSettingsView General);
+
+/// <summary>A setting changed but settings.json couldn't be written, so the change lasts only
+/// until VoiceCtrl closes. The Hub shows an error toast.</summary>
+[BridgeEvent("settings.saveFailed")]
+public sealed record SettingsSaveFailed;
 
 [BridgeCommand("settings.setSoundCues")]
 public sealed record SetSoundCues(bool On);
@@ -51,10 +54,6 @@ public sealed record PreviewKeepDictations(KeepDictations Keep);
 /// <summary>Saves Keep Dictations; a shorter choice deletes at once, on disk.</summary>
 [BridgeCommand("settings.setKeepDictations")]
 public sealed record SetKeepDictations(KeepDictations Keep);
-
-/// <summary>The Engine record row's switch. Turning it off deletes the record from this PC at once.</summary>
-[BridgeCommand("settings.setEngineRecord")]
-public sealed record SetEngineRecord(bool On);
 
 /// <summary>Your data's Open folder: File Explorer at the data folder.</summary>
 [BridgeCommand("settings.openDataFolder")]

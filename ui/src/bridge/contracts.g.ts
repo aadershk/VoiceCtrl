@@ -6,7 +6,7 @@ export type ApiKeyState = "none" | "saved" | "works" | "rejected";
 
 export type AppKind = "other" | "email" | "workChat" | "personalChat" | "document" | "aiPrompt";
 
-export type AppStatusKind = "ready" | "paused" | "noMicrophone" | "apiKeyNotWorking";
+export type AppStatusKind = "ready" | "paused" | "noMicrophone" | "apiKeyNotWorking" | "onlineUsedUp";
 
 export type AudioInput = "unknown" | "audioUrl" | "inputAudio" | "none";
 
@@ -22,7 +22,11 @@ export type ImportOutcome = "cancelled" | "imported" | "failed";
 
 export type KeepDictations = "last50" | "last24Hours" | "none";
 
-export type KeyCaptureTarget = "hotkey" | "triggerKey" | "pasteAgain" | "rewriteKey";
+export type KeyCaptureTarget = "hotkey" | "triggerKey" | "pasteAgain" | "rewriteKey" | "savedRewrite";
+
+export type LearnedSource = "fix" | "spellCheck";
+
+export type ModelCheck = "works" | "cantHearAudio" | "couldNotCheck";
 
 export type ModelDownloadState = "idle" | "downloading" | "done" | "failed";
 
@@ -32,7 +36,7 @@ export type OnlineProvider = "gemini" | "nvidia" | "openAi" | "other";
 
 export type OverlayDock = "bottom" | "left" | "right";
 
-export type OverlayNotice = "micUnavailable" | "addApiKey" | "copiedPressCtrlV" | "pasteFailed" | "copyFailed" | "nothingToRewrite" | "rewriteNeedsLanguageModel" | "rewriteFailed" | "emailNotWritten" | "selectTextboxFirst" | "noMicAudio" | "noWordsHeard" | "micStopped" | "stillTranscribing" | "stillWriting" | "takingLonger" | "cancelledUndo" | "recordingLimitSoon" | "recordingLimitReached";
+export type OverlayNotice = "micUnavailable" | "addApiKey" | "copiedPressCtrlV" | "pasteFailed" | "copyFailed" | "nothingToRewrite" | "rewriteNeedsLanguageModel" | "rewriteFailed" | "emailNotWritten" | "selectTextboxFirst" | "noMicAudio" | "noWordsHeard" | "micStopped" | "stillTranscribing" | "stillWriting" | "cancelledUndo" | "recordingLimitSoon" | "recordingLimitReached" | "readyFor" | "startBoxGone" | "rewriteKept" | "lighterCleanup" | "rewritten" | "rewriteKeyMoved" | "memoryNearlyFull" | "memoryCritical" | "usePricierProvider";
 
 export type OverlayPhase = "hidden" | "handle" | "ready" | "listening" | "transcribing" | "pasted" | "noSpeech" | "failed" | "notice";
 
@@ -42,11 +46,11 @@ export type ProfileEditError = "none" | "appMissing" | "alreadyThere" | "full" |
 
 export type RetryOutcome = "ignored" | "transcribed" | "noSpeech" | "failed";
 
+export type SavedRewriteEditError = "none" | "nameMissing" | "nameTooLong" | "nameTaken" | "instructionMissing" | "instructionTooLong" | "keyInUse" | "full" | "notFound";
+
 export type SetupKeyCheck = "works" | "didNotWork" | "notChecked";
 
 export type SetupListening = "online" | "offline";
-
-export type SmartCleanupTier = "standard" | "better";
 
 export type SnippetEditError = "none" | "triggerMissing" | "triggerTooLong" | "triggerBadCharacter" | "alreadyThere" | "full" | "expansionTooLong";
 
@@ -62,8 +66,12 @@ export type TrayCorner = "bottomRight" | "bottomLeft" | "topRight" | "topLeft";
 
 export type UpdateState = "upToDate" | "checking" | "downloading" | "ready" | "off" | "available";
 
-export interface AddDictionarySuggestion {
-  word: string;
+export type UsedUpReason = "credit" | "dailyLimit";
+
+export type AcceptSpeechModelOffer = Record<string, never>;
+
+export interface AnswerPricierFromOverlay {
+  allow: boolean;
 }
 
 export type AppReady = Record<string, never>;
@@ -75,6 +83,7 @@ export interface AppSnapshot {
   version: string;
   status: AppStatus;
   updatedTo: string | null;
+  updateNote: string | null;
 }
 
 export interface AppStatus {
@@ -84,6 +93,7 @@ export interface AppStatus {
   offlineFallback: boolean;
   talkKeys: string[] | null;
   provider: string;
+  usedUp: UsedUp | null;
 }
 
 export type CancelFromOverlay = Record<string, never>;
@@ -96,6 +106,10 @@ export type CancelSmartCleanup = Record<string, never>;
 
 export interface CaptureKey {
   target: KeyCaptureTarget;
+}
+
+export interface CaptureSavedRewriteKey {
+  index: number | null;
 }
 
 export type CheckForUpdates = Record<string, never>;
@@ -145,6 +159,9 @@ export interface DictationItem {
   atMs: number;
   app: string | null;
   hasOriginal: boolean;
+  original: string | null;
+  isRewrite: boolean;
+  rewriteName: string | null;
 }
 
 export interface DictationSettingsChanged {
@@ -163,6 +180,17 @@ export interface DictationSettingsView {
   rewriteKey: string[] | null;
   triggerKeyConflict: string | null;
   rewriteKeyConflict: string | null;
+  spokenSymbols: boolean;
+  pasteWhereIStarted: boolean;
+  learnWords: boolean;
+  namesFromScreen: boolean;
+  savedRewrites: SavedRewriteView[];
+}
+
+export interface DictationStats {
+  words: number;
+  spokenSeconds: number;
+  sinceMs: number;
 }
 
 export interface DictationsChanged {
@@ -175,11 +203,13 @@ export interface DictationsView {
   failed: FailedDictationItem[];
   canRetryOffline: boolean;
   pasteAgainKeys: string[];
+  stats: DictationStats | null;
 }
 
 export interface DictionaryEntry {
   word: string;
   alsoHeardAs: string[];
+  learned: LearnedSource | null;
 }
 
 export interface DictionaryList {
@@ -196,11 +226,6 @@ export interface DictionarySaveResult {
   entries: DictionaryEntry[];
 }
 
-export interface DictionarySuggestion {
-  word: string;
-  count: number;
-}
-
 export interface DismissFailedDictation {
   id: string;
 }
@@ -208,6 +233,10 @@ export interface DismissFailedDictation {
 export interface DismissFromOverlay {
   failedId: string;
 }
+
+export type DismissOnlineSuggestion = Record<string, never>;
+
+export type DismissSpeechModelOffer = Record<string, never>;
 
 export type DismissUpdateCard = Record<string, never>;
 
@@ -244,6 +273,7 @@ export interface FinishSetup {
   provider: OnlineProvider;
   baseUrl: string | null;
   model: string | null;
+  level: string | null;
 }
 
 export interface GeneralSettingsChanged {
@@ -257,14 +287,11 @@ export interface GeneralSettingsView {
   keepDictations: KeepDictations;
   startWithWindows: boolean;
   updates: UpdateView;
-  engineRecord: boolean;
 }
 
 export type GetDictationSettings = Record<string, never>;
 
 export type GetDictations = Record<string, never>;
-
-export type GetDictionarySuggestions = Record<string, never>;
 
 export type GetGeneralSettings = Record<string, never>;
 
@@ -278,17 +305,11 @@ export type GetSetupState = Record<string, never>;
 
 export type GetStyle = Record<string, never>;
 
-export type GetSuggestionSettings = Record<string, never>;
-
 export type GetTranscriptionSettings = Record<string, never>;
 
 export interface HubPasteResult {
   outcome: HubPasteOutcome;
   app: string | null;
-}
-
-export interface IgnoreDictionarySuggestion {
-  word: string;
 }
 
 export type ImportDictionary = Record<string, never>;
@@ -321,6 +342,8 @@ export interface KeyCheckResult {
 }
 
 export type ListDictionary = Record<string, never>;
+
+export type ListNewerModels = Record<string, never>;
 
 export type ListProfiles = Record<string, never>;
 
@@ -359,9 +382,29 @@ export interface ModelDownloadStatus {
   bytesPerSecond: number;
 }
 
+export interface ModelOption {
+  id: string;
+  name: string;
+  note: string | null;
+  tested: boolean;
+}
+
+export interface ModelPicked {
+  check: ModelCheck | null;
+}
+
+export interface ModelRow {
+  picked: string;
+  options: ModelOption[];
+}
+
 export interface MoveStyleApp {
   app: string;
   kind: AppKind;
+}
+
+export interface NewerModels {
+  models: ModelOption[];
 }
 
 export interface OfflinePackInfo {
@@ -436,6 +479,13 @@ export interface OverlayState {
   rewrite: boolean;
   locked: boolean;
   writing: boolean;
+  noticeApp: string | null;
+  canSeeChanges: boolean;
+  rewriteName: string | null;
+  dictationId: string | null;
+  canAnswerPricier: boolean;
+  unavailableProvider: string | null;
+  pricierProvider: string | null;
 }
 
 export interface OverlayViewChanged {
@@ -446,12 +496,12 @@ export interface PasteDictationAgain {
   id: string | null;
 }
 
-export interface PickOfflinePack {
-  pack: OfflinePack;
+export interface PickModel {
+  model: string;
 }
 
-export interface PickSmartCleanup {
-  tier: SmartCleanupTier;
+export interface PickOfflinePack {
+  pack: OfflinePack;
 }
 
 export interface PlaceTrayFlyout {
@@ -504,13 +554,15 @@ export interface RemoveProfile {
   processName: string;
 }
 
+export interface RemoveSavedRewrite {
+  index: number;
+}
+
 export type RemoveSmartCleanup = Record<string, never>;
 
 export interface RemoveSnippet {
   trigger: string;
 }
-
-export type RemoveTypeSafeKey = Record<string, never>;
 
 export type RestartToUpdate = Record<string, never>;
 
@@ -525,6 +577,13 @@ export interface RestoreDictionaryWord {
 
 export interface RestoreProfile {
   profile: ProfileEntry;
+}
+
+export interface RestoreSavedRewrite {
+  index: number;
+  name: string;
+  instruction: string;
+  key: SavedRewriteKey | null;
 }
 
 export interface RestoreSnippet {
@@ -544,6 +603,8 @@ export interface RetryFromOverlay {
 export interface RetryResult {
   outcome: RetryOutcome;
 }
+
+export type RetrySmartCleanup = Record<string, never>;
 
 export interface RunningApp {
   processName: string;
@@ -573,14 +634,43 @@ export interface SaveProfile {
   profile: ProfileEntry;
 }
 
+export interface SaveSavedRewrite {
+  index: number | null;
+  name: string;
+  instruction: string;
+  key: SavedRewriteKey | null;
+}
+
 export interface SaveSnippet {
   original: string | null;
   trigger: string;
   expansion: string;
 }
 
-export interface SaveTypeSafeKey {
-  key: string;
+export interface SavedRewriteKey {
+  modifiers: string[];
+  keyVk: number;
+  keyLabel: string;
+}
+
+export interface SavedRewriteKeyCapture {
+  key: SavedRewriteKey | null;
+  warning: string | null;
+}
+
+export interface SavedRewriteSaveResult {
+  error: SavedRewriteEditError;
+}
+
+export interface SavedRewriteView {
+  name: string;
+  instruction: string;
+  key: SavedRewriteKey | null;
+  keyTaken: boolean;
+}
+
+export interface SeeChangesFromOverlay {
+  dictationId: string;
 }
 
 export interface SetAlwaysShowOverlay {
@@ -593,14 +683,15 @@ export interface SetAutomaticUpdates {
 
 export interface SetDefaultCleanup {
   level: string;
-}
-
-export interface SetEngineRecord {
-  on: boolean;
+  download: boolean;
 }
 
 export interface SetKeepDictations {
   keep: KeepDictations;
+}
+
+export interface SetLearnWords {
+  on: boolean;
 }
 
 export interface SetMicPreview {
@@ -619,6 +710,10 @@ export interface SetMuteOtherAudio {
   on: boolean;
 }
 
+export interface SetNamesFromScreen {
+  on: boolean;
+}
+
 export interface SetOtherProvider {
   baseUrl: string;
   model: string;
@@ -634,6 +729,10 @@ export interface SetOverlayHitRect {
   y: number;
   width: number;
   height: number;
+}
+
+export interface SetPasteWhereIStarted {
+  on: boolean;
 }
 
 export interface SetPaused {
@@ -656,6 +755,10 @@ export interface SetSoundCues {
   on: boolean;
 }
 
+export interface SetSpokenSymbols {
+  on: boolean;
+}
+
 export interface SetStartWithWindows {
   on: boolean;
 }
@@ -665,32 +768,28 @@ export interface SetStyle {
   style: Style;
 }
 
-export interface SetStyleName {
-  name: string;
-}
-
-export interface SetSuggestWords {
-  on: boolean;
-}
-
 export interface SetTheme {
   theme: ThemePreference;
 }
+
+export type SettingsSaveFailed = Record<string, never>;
 
 export interface SetupSnapshot {
   hotkey: string;
   startWithWindows: boolean;
   model: ModelDownloadStatus;
+  cleanupBytes: number;
+  cleanedSeconds: number;
+  suggestOnline: boolean;
+}
+
+export interface SetupTried {
+  text: string;
 }
 
 export interface ShowHubScreen {
   screen: string;
   row: string | null;
-}
-
-export interface SmartCleanupPackInfo {
-  tier: SmartCleanupTier;
-  bytes: number;
 }
 
 export interface Snippet {
@@ -712,13 +811,28 @@ export interface SnippetSaveResult {
   snippets: Snippet[];
 }
 
+export interface SpeechModelOffer {
+  pack: OfflinePack;
+  bytes: number;
+}
+
 export type StartFromOverlay = Record<string, never>;
+
+export interface StartTry {
+  listening: SetupListening;
+  apiKey: string | null;
+  provider: OnlineProvider;
+  baseUrl: string | null;
+  model: string | null;
+}
 
 export interface StatusChanged {
   status: AppStatus;
 }
 
 export type StopModelDownload = Record<string, never>;
+
+export type StopTry = Record<string, never>;
 
 export interface StyleApp {
   id: string;
@@ -740,23 +854,6 @@ export interface StyleGroup {
 
 export interface StyleView {
   groups: StyleGroup[];
-  yourName: string;
-}
-
-export interface SuggestionSettingsChanged {
-  suggestions: SuggestionSettingsView;
-}
-
-export interface SuggestionSettingsView {
-  on: boolean;
-  keyState: ApiKeyState;
-  keyMask: string | null;
-}
-
-export interface SuggestionsView {
-  on: boolean;
-  offline: boolean;
-  items: DictionarySuggestion[];
 }
 
 export interface ThemeChanged {
@@ -782,12 +879,19 @@ export interface TranscriptionSettingsView {
   downloadingPack: OfflinePack | null;
   download: ModelDownloadStatus | null;
   packs: OfflinePackInfo[];
+  speechModelOffer: SpeechModelOffer | null;
   smartCleanup: boolean;
-  smartCleanupTier: SmartCleanupTier;
-  smartCleanupInstalled: SmartCleanupTier | null;
-  smartCleanupDownloading: SmartCleanupTier | null;
+  smartCleanupInstalled: boolean;
+  smartCleanupRetired: boolean;
+  smartCleanupDownloading: boolean;
   smartCleanupDownload: ModelDownloadStatus | null;
-  smartCleanupPacks: SmartCleanupPackInfo[];
+  smartCleanupBytes: number;
+  smartCleanupLighterLong: boolean;
+  cleanedSeconds: number;
+  model: ModelRow | null;
+  pricierFallback: boolean | null;
+  polishedSlow: boolean;
+  suggestOnline: boolean;
 }
 
 export interface TrayOpening {
@@ -814,6 +918,11 @@ export interface UpdateView {
   checkFailed: boolean;
 }
 
+export interface UsedUp {
+  reason: UsedUpReason;
+  until: string;
+}
+
 export interface WindowStateChanged {
   maximized: boolean;
 }
@@ -834,17 +943,15 @@ export interface BridgeCommands {
   "dictations.restoreOriginal": { args: RestoreDictationOriginal; result: null };
   "dictations.retry": { args: RetryDictation; result: RetryResult };
   "dictations.undoDelete": { args: UndoDeleteDictation; result: null };
-  "dictionary.addSuggestion": { args: AddDictionarySuggestion; result: DictionarySaveResult };
   "dictionary.export": { args: ExportDictionary; result: ExportResult };
-  "dictionary.ignoreSuggestion": { args: IgnoreDictionarySuggestion; result: null };
   "dictionary.import": { args: ImportDictionary; result: ImportResult };
   "dictionary.list": { args: ListDictionary; result: DictionaryList };
   "dictionary.remove": { args: RemoveDictionaryWord; result: DictionaryRemoveResult };
   "dictionary.restore": { args: RestoreDictionaryWord; result: DictionaryList };
   "dictionary.save": { args: SaveDictionaryWord; result: DictionarySaveResult };
-  "dictionary.suggestions": { args: GetDictionarySuggestions; result: SuggestionsView };
   "mic.list": { args: GetMicrophones; result: MicrophonesView };
   "mic.preview": { args: SetMicPreview; result: null };
+  "overlay.answerPricier": { args: AnswerPricierFromOverlay; result: null };
   "overlay.cancel": { args: CancelFromOverlay; result: null };
   "overlay.dismiss": { args: DismissFromOverlay; result: null };
   "overlay.finish": { args: FinishFromOverlay; result: null };
@@ -854,6 +961,7 @@ export interface BridgeCommands {
   "overlay.painted": { args: OverlayPainted; result: null };
   "overlay.press": { args: PressFromOverlay; result: null };
   "overlay.retry": { args: RetryFromOverlay; result: null };
+  "overlay.seeChanges": { args: SeeChangesFromOverlay; result: null };
   "overlay.start": { args: StartFromOverlay; result: null };
   "overlay.state": { args: GetOverlayState; result: OverlayState };
   "overlay.undo": { args: UndoFromOverlay; result: null };
@@ -862,47 +970,57 @@ export interface BridgeCommands {
   "profiles.restore": { args: RestoreProfile; result: ProfileList };
   "profiles.runningApps": { args: ListRunningApps; result: RunningAppList };
   "profiles.save": { args: SaveProfile; result: ProfileSaveResult };
+  "settings.acceptSpeechModelOffer": { args: AcceptSpeechModelOffer; result: null };
   "settings.cancelCapture": { args: CancelKeyCapture; result: null };
   "settings.cancelOfflinePack": { args: CancelOfflinePack; result: null };
   "settings.cancelSmartCleanup": { args: CancelSmartCleanup; result: null };
   "settings.captureKey": { args: CaptureKey; result: KeyCaptureOutcome };
+  "settings.captureSavedRewriteKey": { args: CaptureSavedRewriteKey; result: SavedRewriteKeyCapture };
   "settings.clearRewriteKey": { args: ClearRewriteKey; result: null };
   "settings.clearTriggerKey": { args: ClearTriggerKey; result: null };
   "settings.copyDiagnostics": { args: CopyDiagnostics; result: CopyDiagnosticsResult };
+  "settings.dismissOnlineSuggestion": { args: DismissOnlineSuggestion; result: null };
+  "settings.dismissSpeechModelOffer": { args: DismissSpeechModelOffer; result: null };
   "settings.getDictation": { args: GetDictationSettings; result: DictationSettingsView };
   "settings.getGeneral": { args: GetGeneralSettings; result: GeneralSettingsView };
-  "settings.getSuggestions": { args: GetSuggestionSettings; result: SuggestionSettingsView };
   "settings.getTranscription": { args: GetTranscriptionSettings; result: TranscriptionSettingsView };
+  "settings.newerModels": { args: ListNewerModels; result: NewerModels };
   "settings.openDataFolder": { args: OpenDataFolder; result: null };
+  "settings.pickModel": { args: PickModel; result: ModelPicked };
   "settings.pickOfflinePack": { args: PickOfflinePack; result: null };
-  "settings.pickSmartCleanup": { args: PickSmartCleanup; result: null };
   "settings.playSoundCues": { args: PlaySoundCues; result: null };
   "settings.previewKeepDictations": { args: PreviewKeepDictations; result: KeepDictationsImpact };
   "settings.removeOnlineKey": { args: RemoveOnlineKey; result: null };
+  "settings.removeSavedRewrite": { args: RemoveSavedRewrite; result: null };
   "settings.removeSmartCleanup": { args: RemoveSmartCleanup; result: null };
-  "settings.removeTypeSafeKey": { args: RemoveTypeSafeKey; result: null };
+  "settings.restoreSavedRewrite": { args: RestoreSavedRewrite; result: SavedRewriteSaveResult };
+  "settings.retrySmartCleanup": { args: RetrySmartCleanup; result: null };
   "settings.saveOnlineKey": { args: SaveOnlineKey; result: KeyCheckResult };
-  "settings.saveTypeSafeKey": { args: SaveTypeSafeKey; result: KeyCheckResult };
+  "settings.saveSavedRewrite": { args: SaveSavedRewrite; result: SavedRewriteSaveResult };
   "settings.setAlwaysShowOverlay": { args: SetAlwaysShowOverlay; result: null };
   "settings.setDefaultCleanup": { args: SetDefaultCleanup; result: null };
-  "settings.setEngineRecord": { args: SetEngineRecord; result: null };
   "settings.setKeepDictations": { args: SetKeepDictations; result: null };
+  "settings.setLearnWords": { args: SetLearnWords; result: null };
   "settings.setMicrophone": { args: SetMicrophone; result: null };
   "settings.setMode": { args: SetMode; result: null };
   "settings.setMuteOtherAudio": { args: SetMuteOtherAudio; result: null };
+  "settings.setNamesFromScreen": { args: SetNamesFromScreen; result: null };
   "settings.setOtherProvider": { args: SetOtherProvider; result: OtherProviderSaved };
   "settings.setOverlayDock": { args: SetOverlayDock; result: null };
+  "settings.setPasteWhereIStarted": { args: SetPasteWhereIStarted; result: null };
   "settings.setPressEnter": { args: SetPressEnter; result: null };
   "settings.setProvider": { args: SetProvider; result: null };
   "settings.setSmartCleanup": { args: SetSmartCleanup; result: null };
   "settings.setSoundCues": { args: SetSoundCues; result: null };
+  "settings.setSpokenSymbols": { args: SetSpokenSymbols; result: null };
   "settings.setStartWithWindows": { args: SetStartWithWindows; result: null };
-  "settings.setSuggestWords": { args: SetSuggestWords; result: null };
   "setup.checkKey": { args: CheckKey; result: KeyCheckResult };
   "setup.downloadModel": { args: DownloadModel; result: null };
   "setup.finish": { args: FinishSetup; result: null };
+  "setup.startTry": { args: StartTry; result: null };
   "setup.state": { args: GetSetupState; result: SetupSnapshot };
   "setup.stopDownload": { args: StopModelDownload; result: null };
+  "setup.stopTry": { args: StopTry; result: null };
   "snippets.export": { args: ExportSnippets; result: ExportResult };
   "snippets.import": { args: ImportSnippets; result: ImportResult };
   "snippets.list": { args: ListSnippets; result: SnippetList };
@@ -912,7 +1030,6 @@ export interface BridgeCommands {
   "style.get": { args: GetStyle; result: StyleView };
   "style.moveApp": { args: MoveStyleApp; result: StyleView };
   "style.set": { args: SetStyle; result: StyleView };
-  "style.setName": { args: SetStyleName; result: StyleView };
   "tray.close": { args: CloseTrayFlyout; result: null };
   "tray.copyLatest": { args: CopyLatestFromTray; result: null };
   "tray.openHub": { args: OpenHubFromTray; result: null };
@@ -945,9 +1062,10 @@ export interface BridgeEvents {
   "settings.captureHint": KeyCaptureHint;
   "settings.dictation": DictationSettingsChanged;
   "settings.general": GeneralSettingsChanged;
-  "settings.suggestions": SuggestionSettingsChanged;
+  "settings.saveFailed": SettingsSaveFailed;
   "settings.transcription": TranscriptionSettingsChanged;
   "setup.model": ModelDownloadChanged;
+  "setup.tried": SetupTried;
   "tray.open": TrayOpening;
   "window.state": WindowStateChanged;
 }

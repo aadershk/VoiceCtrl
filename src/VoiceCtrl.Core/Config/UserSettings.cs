@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using VoiceCtrl.Core.Hotkey;
 using VoiceCtrl.Core.Overlay;
 
@@ -59,9 +60,37 @@ public sealed record DictationSection
     /// default (CONTEXT: Press Enter).</summary>
     public bool PressEnter { get; init; }
 
+    /// <summary>Spoken symbols: "slash research" types /research, "config dot json" config.json, while
+    /// "the comma is missing" keeps its words. On by default, for 4.0 users too: 4.0's hidden spoken
+    /// punctuation was off only as a safety default (ticket 31, CONTEXT: Spoken symbol).</summary>
+    public bool SpokenSymbols { get; init; } = true;
+
+    /// <summary>Paste where I started: the text goes into the box the Dictation began in, waiting
+    /// there if the user moved on. Off by default (ticket 08, CONTEXT: Paste where I started).</summary>
+    public bool PasteWhereIStarted { get; init; }
+
+    /// <summary>Learned words: a name or term fixed by hand right after its paste, and the user's own
+    /// spell-check words, go into the Dictionary without asking. On by default, for 4.0 users too
+    /// (owner, 4.1 · 22; CONTEXT: Learned word).</summary>
+    public bool LearnWords { get; init; } = true;
+
+    /// <summary>Names from screen: the window a Dictation starts in is read for names that spell it.
+    /// On by default, for 4.0 users too (owner, 4.1 · 21; CONTEXT: Names from screen).</summary>
+    public bool NamesFromScreen { get; init; } = true;
+
     /// <summary>Other apps drop to 20% while a Dictation records. On by default (CONTEXT: Mute
     /// Other Audio).</summary>
     public bool MuteOtherAudio { get; init; } = true;
+
+    /// <summary>The Saved rewrites, in the user's order (4.1 · 19). Null until the user changes one,
+    /// which means the built-in Polish and AI prompt; an empty list is the user removing them all.</summary>
+    public IReadOnlyList<Rewrite.SavedRewrite>? SavedRewrites { get; init; }
+
+    /// <summary>The Saved rewrites in use: the user's, or the built-ins when never changed (without
+    /// a key the user already gave Paste Again).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<Rewrite.SavedRewrite> SavedRewritesInUse =>
+        SavedRewrites ?? Rewrite.SavedRewriteList.Sanitize(Rewrite.SavedRewrite.BuiltIns, PasteAgain);
 }
 
 /// <summary>Mode, default cleanup and the extra Offline language pack.</summary>
@@ -81,9 +110,20 @@ public sealed record TranscriptionSection
     /// then works as before (ticket 37).</summary>
     public bool SmartCleanup { get; init; } = true;
 
-    /// <summary>Which model Smart cleanup uses. Better is the default because Standard missed the
-    /// quality target (ticket 37 results).</summary>
-    public SmartCleanupTier SmartCleanupTier { get; init; } = SmartCleanupTier.Better;
+    /// <summary>This PC's measured speed with the installed Smart cleanup model, which sets its time
+    /// limits. Null until the speed check has run with it.</summary>
+    public Transcription.CleanupSpeed? SmartCleanupSpeed { get; init; }
+
+    /// <summary>The pill has said once that long Dictations get a lighter cleanup on this PC.</summary>
+    public bool LighterCleanupExplained { get; init; }
+
+    /// <summary>An update was installed and How polished hasn't been fitted to this PC since: the
+    /// next speed check of Standard does it (4.1 · 82).</summary>
+    public bool FitDue { get; init; }
+
+    /// <summary>"Not now" on the suggestion to use Online on a PC too slow for Offline cleanup, or
+    /// Offline kept in Setup where it was suggested: it isn't shown again (4.1 · 82).</summary>
+    public bool OnlineSuggestionDismissed { get; init; }
 
     /// <summary>Who Online sends to (ticket 60). Null only in a file written before the choice
     /// existed: <see cref="Online.ProviderMigration"/> settles it at start, Gemini for an install
@@ -92,6 +132,36 @@ public sealed record TranscriptionSection
 
     /// <summary>The Other provider's address and model; empty until the user fills them in.</summary>
     public Online.OtherProviderSettings Other { get; init; } = new();
+
+    /// <summary>The model picked on the Settings Model row for each provider (4.1 · 83). Null uses
+    /// VoiceCtrl's recommended one, so a release can move everyone who didn't pick.</summary>
+    public string? GeminiModel { get; init; }
+
+    public string? NvidiaModel { get; init; }
+
+    public string? OpenAiModel { get; init; }
+
+    /// <summary>The answer to "OpenAI costs more · Use it?" (4.1 · 83):
+    /// whether a fallback may use a pricier provider. Null until asked.</summary>
+    public bool? PricierFallback { get; init; }
+
+    /// <summary>The model picked for <paramref name="provider"/>, or null for the recommended one.</summary>
+    public string? ModelFor(Online.OnlineProvider provider) => provider switch
+    {
+        Online.OnlineProvider.Gemini => GeminiModel,
+        Online.OnlineProvider.Nvidia => NvidiaModel,
+        Online.OnlineProvider.OpenAi => OpenAiModel,
+        _ => null,
+    };
+
+    /// <summary>This section with <paramref name="model"/> picked for <paramref name="provider"/>.</summary>
+    public TranscriptionSection WithModel(Online.OnlineProvider provider, string? model) => provider switch
+    {
+        Online.OnlineProvider.Gemini => this with { GeminiModel = model },
+        Online.OnlineProvider.Nvidia => this with { NvidiaModel = model },
+        Online.OnlineProvider.OpenAi => this with { OpenAiModel = model },
+        _ => this,
+    };
 }
 
 /// <summary>Where the Overlay sits and whether it rests on screen.</summary>
@@ -104,15 +174,11 @@ public sealed record OverlaySection
     public bool AlwaysShow { get; init; }
 }
 
-/// <summary>Keep Dictations and Dictionary Suggestions.</summary>
+/// <summary>Keep Dictations and the engine record.</summary>
 public sealed record PrivacySection
 {
     /// <summary>How long Dictations stay on this PC; the last 50 by default.</summary>
     public KeepDictations KeepDictations { get; init; } = KeepDictations.Last50;
-
-    /// <summary>"Suggest Dictionary words": the Dictionary screen offers words found in the kept
-    /// Dictations. Off by default, and never used in Offline Mode (CONTEXT: Dictionary Suggestion).</summary>
-    public bool SuggestDictionaryWords { get; init; }
 
     /// <summary>The engine record (VED-77): per Dictation, what the Offline voice engine did, as
     /// counts, word pairs and timings, never the text. Off by default; on this PC only.</summary>
@@ -183,5 +249,7 @@ public sealed record AdvancedSection
 
     public bool? CompressUpload { get; init; }
 
+    /// <summary>4.0's hidden spoken punctuation. No longer read: <see cref="DictationSection.SpokenSymbols"/>
+    /// replaced it in 4.1 and is on for everyone, whatever this said (ticket 31).</summary>
     public bool? SpokenPunctuation { get; init; }
 }

@@ -135,6 +135,20 @@ public class AdaptiveTranscriptionClientTests
     }
 
     [Fact]
+    public async Task Auto_OutOfCredit_FallsBackToLocalAndRaisesEvent()
+    {
+        // 4.1 · 83: an empty prepaid balance (402) uses Offline instead of failing the Dictation.
+        var online = new FakeTranscriptionClient(exception: new OnlineServiceException(HttpStatusCode.PaymentRequired, "Your prepaid credits are depleted."));
+        var offline = new FakeTranscriptionClient(result: "offline");
+        AdaptiveTranscriptionClient client = CreateClient(TranscriptionModePreference.Auto, online, offline, isApiKeyConfigured: true);
+        bool fellBack = false;
+        client.FellBackToOffline += () => fellBack = true;
+
+        Assert.Equal("offline", await client.TranscribeAsync([]));
+        Assert.True(fellBack);
+    }
+
+    [Fact]
     public async Task Auto_TransientApiException_TooManyRequests_FallsBackToLocalAndRaisesEvent()
     {
         var online = new FakeTranscriptionClient(exception: new OnlineServiceException(HttpStatusCode.TooManyRequests, "rate limited"));

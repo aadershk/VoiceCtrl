@@ -4,9 +4,10 @@ import type { AppSnapshot, SetupSnapshot } from "../bridge/contracts.g";
 import { Icon, Logo, WindowControls } from "../design/components";
 import { cx } from "../design/cx";
 import { cascade } from "../design/motion";
-import { initialState, railIndex, setupReducer, stepTwoLabel } from "./flow";
+import { canTry, initialState, railIndex, setupReducer, stepTwoLabel } from "./flow";
 import type { SetupState } from "./flow";
 import { KeyStep, ModeStep, ModelStep, ReadyStep } from "./steps";
+import { TryStep } from "./TryStep";
 import { KEY_PAGES } from "../hub/settings/providers";
 
 /** Google AI Studio's key page, the default provider's; the host opens it in the default browser
@@ -34,12 +35,14 @@ export function Setup({ bridge, app, setup }: SetupProps) {
 
   useEffect(() => {
     const offModel = bridge.on("setup.model", ({ status }) => dispatch({ type: "model", status }));
+    const offTried = bridge.on("setup.tried", ({ text }) => dispatch({ type: "tried", text }));
     const offTheme = bridge.on("app.theme", ({ theme, themePreference }) =>
       setAppState((s) => ({ ...s, theme, themePreference })),
     );
     const offMotion = bridge.on("app.reducedMotion", ({ reducedMotion }) => setAppState((s) => ({ ...s, reducedMotion })));
     return () => {
       offModel();
+      offTried();
       offTheme();
       offMotion();
       clearTimeout(autoAdvance.current);
@@ -52,9 +55,27 @@ export function Setup({ bridge, app, setup }: SetupProps) {
     document.documentElement.dataset.reducedMotion = String(appState.reducedMotion);
   }, [appState.theme, appState.reducedMotion]);
 
+  // While Try it out is on screen, Dictations come back to it instead of pasting (4.1 · 25). It
+  // starts on the mic test, so the model loads while the user speaks to it.
+  const trying = state.step === "try" && canTry(state);
+  useEffect(() => {
+    if (!trying) return;
+    void bridge
+      .call("setup.startTry", {
+        listening: state.listening,
+        apiKey: state.listening === "online" ? state.usedKey : null,
+        ...providerArgs(state),
+      })
+      .catch(() => undefined);
+    return () => void bridge.call("setup.stopTry", {}).catch(() => undefined);
+    // Started once per visit, with the choices as they are then: this step can't change them.
+  }, [bridge, trying]);
+
   // A step change runs the Glide enter through the step's blocks, then puts focus on its title
   // so a screen reader announces the new step. Nothing animates on first paint.
   const firstStep = useRef(true);
+  // The try replaces the mic test like a step of its own.
+  const viewKey = state.step === "try" ? `try-${state.tryPhase}` : state.step;
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -64,7 +85,7 @@ export function Setup({ bridge, app, setup }: SetupProps) {
     }
     cascade(Array.from(view.children));
     view.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-  }, [state.step]);
+  }, [viewKey]);
 
   const call = bridge.call.bind(bridge);
   const startDownload = (s: SetupState) => {
@@ -123,13 +144,17 @@ export function Setup({ bridge, app, setup }: SetupProps) {
     back: () => {
       clearTimeout(autoAdvance.current);
       if (state.step === "model") stopDownload();
-      if (state.step === "ready" && state.listening === "offline") startDownload(state);
+      if (state.step === "try" && state.listening === "offline") startDownload(state);
       dispatch({ type: "back" });
     },
     retryDownload: () => startDownload(state),
     continueFromModel: () => dispatch({ type: "continueFromModel" }),
+    continueFromTry: () => dispatch({ type: "continueFromTry" }),
+    heard: () => dispatch({ type: "heard" }),
+    micSilent: () => dispatch({ type: "micSilent" }),
     setStartWithWindows: (on: boolean) => dispatch({ type: "startWithWindows", on }),
     setSmartCleanup: (on: boolean) => dispatch({ type: "smartCleanup", on }),
+    pickLevel: (level: SetupState["level"]) => dispatch({ type: "level", level }),
     finish: async () => {
       dispatch({ type: "finishing" });
       try {
@@ -137,7 +162,9 @@ export function Setup({ bridge, app, setup }: SetupProps) {
           listening: state.listening,
           apiKey: state.listening === "online" ? state.usedKey : null,
           startWithWindows: state.startWithWindows,
-          smartCleanup: state.listening === "offline" || state.smartCleanup,
+          smartCleanup: state.listening === "offline" ? state.level !== "verbatim" : state.smartCleanup,
+          // How polished is chosen only on the Offline step (4.1 · 43); Online keeps Settings' level.
+          level: state.listening === "offline" ? state.level : null,
           ...providerArgs(state),
         });
         // The host closes this window and opens the Hub.
@@ -156,10 +183,11 @@ export function Setup({ bridge, app, setup }: SetupProps) {
       />
       <Rail state={state} version={appState.version} />
       <main className="setup-panel">
-        <div className="setup-view" ref={viewRef} key={state.step}>
+        <div className="setup-view" ref={viewRef} key={viewKey}>
           {state.step === "mode" && <ModeStep state={state} actions={actions} />}
           {state.step === "key" && <KeyStep state={state} actions={actions} />}
           {state.step === "model" && <ModelStep state={state} actions={actions} />}
+          {state.step === "try" && <TryStep state={state} actions={actions} bridge={bridge} />}
           {state.step === "ready" && <ReadyStep state={state} actions={actions} bridge={bridge} />}
         </div>
       </main>
@@ -179,8 +207,12 @@ export type SetupActions = {
   back: () => void;
   retryDownload: () => void;
   continueFromModel: () => void;
+  continueFromTry: () => void;
+  heard: () => void;
+  micSilent: () => void;
   setStartWithWindows: (on: boolean) => void;
   setSmartCleanup: (on: boolean) => void;
+  pickLevel: (level: SetupState["level"]) => void;
   finish: () => Promise<void>;
 };
 
@@ -199,7 +231,8 @@ function Rail({ state, version }: { state: SetupState; version: string }) {
   const steps = [
     { n: 1, label: "Choose how it listens" },
     { n: 2, label: stepTwoLabel(state.listening) },
-    { n: 3, label: "Learn your hotkey" },
+    { n: 3, label: "Try it out" },
+    { n: 4, label: "Finish" },
   ];
   return (
     <aside className="setup-rail">

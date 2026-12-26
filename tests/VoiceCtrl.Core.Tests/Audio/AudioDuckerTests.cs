@@ -3,24 +3,32 @@ using VoiceCtrl.Core.Audio;
 
 namespace VoiceCtrl.Core.Tests.Audio;
 
-/// <summary>Mute Other Audio (CONTEXT; spec §5.3): other apps go to 20% while recording and come
-/// back afterwards, even after a crash.</summary>
+/// <summary>Mute Other Audio (CONTEXT; spec §5.3): while recording, playing media pauses and other
+/// apps go down to 20%, and both come back afterwards; levels even after a crash.</summary>
 public sealed class AudioDuckerTests : IDisposable
 {
     private const int OwnProcess = 100;
 
     private readonly string _folder = Directory.CreateTempSubdirectory("voicectrl-ducking-").FullName;
-    private readonly FakeMixer _mixer = new();
+    private readonly List<string> _calls = [];
+    private readonly FakeMixer _mixer;
+    private readonly FakeMedia _media;
     private bool _enabled = true;
+
+    public AudioDuckerTests()
+    {
+        _mixer = new FakeMixer(_calls);
+        _media = new FakeMedia(_calls);
+    }
 
     private string StateFile => Path.Combine(_folder, "ducking.json");
 
-    private AudioDucker NewDucker() => new(_mixer, StateFile, OwnProcess, () => _enabled);
+    private AudioDucker NewDucker() => new(_mixer, _media, StateFile, OwnProcess, () => _enabled);
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     [Fact]
-    public void Duck_LowersEveryOtherApp_To20PercentOfItsLevel()
+    public void Duck_LowersEveryOtherApp_To20Percent()
     {
         _mixer.Add("spotify", processId: 1, volume: 1.0f);
         _mixer.Add("chrome", processId: 2, volume: 0.5f);
@@ -29,8 +37,94 @@ public sealed class AudioDuckerTests : IDisposable
         NewDucker().Duck();
 
         Assert.Equal(0.2f, _mixer.Volume("spotify"), 3);
-        Assert.Equal(0.1f, _mixer.Volume("chrome"), 3);
+        Assert.Equal(0.2f, _mixer.Volume("chrome"), 3);
         Assert.Equal(1.0f, _mixer.Volume("voicectrl"), 3);
+    }
+
+    [Fact]
+    public void Duck_LeavesAnAppAlreadyAtOrBelow20Percent_AsItIs()
+    {
+        _mixer.Add("quiet", processId: 1, volume: 0.1f);
+        _mixer.Add("edge", processId: 2, volume: 0.2f);
+        _mixer.Add("loud", processId: 3, volume: 0.9f);
+        AudioDucker ducker = NewDucker();
+
+        ducker.Duck();
+
+        Assert.Equal(0.1f, _mixer.Volume("quiet"), 3);
+        Assert.Equal(0.2f, _mixer.Volume("edge"), 3);
+        Assert.DoesNotContain("quiet", File.ReadAllText(StateFile));
+
+        ducker.Restore();
+
+        Assert.Equal(0.1f, _mixer.Volume("quiet"), 3);
+        Assert.Equal(0.9f, _mixer.Volume("loud"), 3);
+    }
+
+    [Fact]
+    public void Duck_PausesPlayingMedia_AndRestorePlaysItAgain()
+    {
+        _media.Playing.AddRange(["Spotify.exe", "MSEdge"]);
+        AudioDucker ducker = NewDucker();
+
+        ducker.Duck();
+
+        Assert.Empty(_media.Playing);
+        Assert.Equal(["Spotify.exe", "MSEdge"], _media.Paused);
+
+        ducker.Restore();
+
+        Assert.Equal(["Spotify.exe", "MSEdge"], _media.Playing);
+    }
+
+    [Fact]
+    public void Restore_PutsTheLevelsBack_BeforePlayingMedia()
+    {
+        _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        _media.Playing.Add("Spotify.exe");
+        AudioDucker ducker = NewDucker();
+
+        ducker.Duck();
+        ducker.Restore();
+
+        Assert.Equal(["set", "pause", "set", "play"], _calls);
+    }
+
+    [Fact]
+    public void NothingPaused_PlaysNothing()
+    {
+        _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        AudioDucker ducker = NewDucker();
+
+        ducker.Duck();
+        ducker.Restore();
+
+        Assert.DoesNotContain("play", _calls);
+    }
+
+    [Fact]
+    public void ARestoreWithoutADuck_TouchesNothing()
+    {
+        _mixer.Add("spotify", processId: 1, volume: 0.8f);
+
+        NewDucker().Restore();
+
+        Assert.Empty(_calls);
+    }
+
+    [Fact]
+    public void MediaControlsThatFail_NeverStopADictation_AndTheLevelsStillComeBack()
+    {
+        _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        _media.Playing.Add("Spotify.exe");
+        _media.Throws = new InvalidOperationException("media service gone");
+        AudioDucker ducker = NewDucker();
+
+        ducker.Duck();
+        Assert.Equal(0.2f, _mixer.Volume("spotify"), 3);
+        ducker.Restore();
+
+        Assert.Equal(0.8f, _mixer.Volume("spotify"), 3);
     }
 
     [Fact]
@@ -134,18 +228,21 @@ public sealed class AudioDuckerTests : IDisposable
     {
         _enabled = false;
         _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        _media.Playing.Add("Spotify.exe");
         AudioDucker ducker = NewDucker();
 
         ducker.Duck();
 
         Assert.Equal(0.8f, _mixer.Volume("spotify"), 3);
+        Assert.Equal(["Spotify.exe"], _media.Playing);
         Assert.False(File.Exists(StateFile));
     }
 
     [Fact]
-    public void TurnedOffWhileRecording_StillPutsTheLevelsBack()
+    public void TurnedOffWhileRecording_StillPutsTheLevelsBack_AndPlaysAgain()
     {
         _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        _media.Playing.Add("Spotify.exe");
         AudioDucker ducker = NewDucker();
         ducker.Duck();
 
@@ -153,6 +250,7 @@ public sealed class AudioDuckerTests : IDisposable
         ducker.Restore();
 
         Assert.Equal(0.8f, _mixer.Volume("spotify"), 3);
+        Assert.Equal(["Spotify.exe"], _media.Playing);
     }
 
     [Fact]
@@ -168,9 +266,10 @@ public sealed class AudioDuckerTests : IDisposable
     }
 
     [Fact]
-    public void ASecondDuck_BeforeRestore_KeepsTheFirstLevels()
+    public void ASecondDuck_BeforeRestore_KeepsTheFirstLevels_AndPausedMedia()
     {
         _mixer.Add("spotify", processId: 1, volume: 0.8f);
+        _media.Playing.Add("Spotify.exe");
         AudioDucker ducker = NewDucker();
 
         ducker.Duck();
@@ -178,6 +277,7 @@ public sealed class AudioDuckerTests : IDisposable
         ducker.Restore();
 
         Assert.Equal(0.8f, _mixer.Volume("spotify"), 3);
+        Assert.Equal(["Spotify.exe"], _media.Playing);
     }
 
     [Fact]
@@ -215,10 +315,50 @@ public sealed class AudioDuckerTests : IDisposable
         JsonElement session = saved.RootElement.GetProperty("sessions")[0];
         Assert.Equal("spotify", session.GetProperty("id").GetString());
         Assert.Equal(0.8f, session.GetProperty("volume").GetSingle(), 3);
-        Assert.Equal(0.16f, session.GetProperty("ducked").GetSingle(), 3);
+        Assert.Equal(0.2f, session.GetProperty("ducked").GetSingle(), 3);
     }
 
-    private sealed class FakeMixer : IAudioSessionMixer
+    private sealed class FakeMedia(List<string> calls) : IMediaSessions
+    {
+        public List<string> Playing { get; } = [];
+
+        public List<string> Paused { get; } = [];
+
+        public Exception? Throws { get; set; }
+
+        public IReadOnlyList<string> PausePlaying()
+        {
+            calls.Add("pause");
+            if (Throws is not null)
+            {
+                throw Throws;
+            }
+
+            List<string> paused = [.. Playing];
+            Playing.Clear();
+            Paused.AddRange(paused);
+            return paused;
+        }
+
+        public void Play(IReadOnlyList<string> sessions)
+        {
+            calls.Add("play");
+            if (Throws is not null)
+            {
+                throw Throws;
+            }
+
+            foreach (string session in sessions)
+            {
+                if (Paused.Remove(session))
+                {
+                    Playing.Add(session);
+                }
+            }
+        }
+    }
+
+    private sealed class FakeMixer(List<string> calls) : IAudioSessionMixer
     {
         private readonly Dictionary<string, (int ProcessId, float Volume)> _sessions = [];
 
@@ -253,6 +393,7 @@ public sealed class AudioDuckerTests : IDisposable
                 throw Throws;
             }
 
+            calls.Add("set");
             BeforeChange?.Invoke();
             foreach ((string id, float volume) in volumes)
             {

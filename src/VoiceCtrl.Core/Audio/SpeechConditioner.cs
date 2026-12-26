@@ -24,6 +24,10 @@ public static class SpeechConditioner
     private const float MaxGain = 8f;                 // about +18 dB: never turn hiss into speech
     private static readonly int PaddingFrames = 12;   // 240 ms of room kept around speech
 
+    /// <summary>What the app runs. Gain since 4.1 · 61: a quiet mic's words were misheard (the owner's
+    /// 16 Dictations, 8.7% to 4.3% word errors), and a loud clip is never touched by it.</summary>
+    public const SpeechConditioning AppDefault = SpeechConditioning.TrimSilence | SpeechConditioning.NormalizeGain;
+
     public static float[] Condition(float[] samples, SpeechConditioning conditioning)
     {
         if (conditioning == SpeechConditioning.None || samples.Length < FrameSamples * 4)
@@ -69,7 +73,11 @@ public static class SpeechConditioner
         float[] sorted = (float[])energy.Clone();
         Array.Sort(sorted);
         float floor = sorted[sorted.Length / 10];
-        float threshold = Math.Max(floor * 4f, 0.004f);
+        float loudest = sorted[^1];
+
+        // Never above 32 dB under this clip's loudest moment: a quiet mic's speech peaks near -40 dBFS,
+        // so a fixed -48 dBFS bar called its last word's quiet end silence and the word was lost (4.1 · 61).
+        float threshold = Math.Max(floor * 4f, Math.Min(0.004f, loudest / 40f));
 
         int first = Array.FindIndex(energy, e => e > threshold);
         int last = Array.FindLastIndex(energy, e => e > threshold);

@@ -5,7 +5,7 @@ namespace VoiceCtrl.Core.Tests.Dictation;
 
 /// <summary>The Overlay's actions and notices (VED-75): Finish while Listening, a press while
 /// Transcribing, "Select a textbox first", the Paste Again key in "Paste failed", the three
-/// "nothing heard" notices, a mic that stops mid-dictation, and "Taking longer than usual".</summary>
+/// "nothing heard" notices, a mic that stops mid-dictation, and no "Taking longer than usual".</summary>
 public class PillActionsTests
 {
     private static async Task<Rig> ListeningRigAsync()
@@ -188,83 +188,48 @@ public class PillActionsTests
         Assert.Equal(OverlayPhase.Hidden, rig.Phase);
     }
 
-    // Taking longer than usual -------------------------------------------------------------------
+    // No "Taking longer than usual" (ticket 08) ---------------------------------------------------
 
     [Fact]
-    public async Task AfterTwelveSeconds_TranscribingBecomesATakingLongerNotice_WithCancel()
+    public async Task ASlowTranscription_KeepsTheTranscribingLook_UntilItEnds()
     {
         var (rig, stopping) = await TranscribingAsync();
 
-        rig.Timer.Advance(DictationController.SlowThreshold - TimeSpan.FromMilliseconds(1));
+        rig.Timer.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(OverlayPhase.Transcribing, rig.Phase);
-        rig.Timer.AdvanceMs(1);
-
-        Assert.Equal(TimeSpan.FromSeconds(12), DictationController.SlowThreshold);
-        Assert.Equal(OverlayNotice.TakingLonger, rig.Controller.View.Notice);
         Assert.True(rig.Controller.View.Controls.HasFlag(OverlayControls.Cancel));
         Assert.True(rig.Controller.ShouldSwallowEscape);
-    }
-
-    [Fact]
-    public async Task TheTakingLongerNotice_StaysUntilTheTranscriptionEnds()
-    {
-        var (rig, stopping) = await TranscribingAsync();
-        rig.Timer.Advance(DictationController.SlowThreshold);
-
-        rig.Timer.Advance(TimeSpan.FromSeconds(10));
-        Assert.Equal(OverlayNotice.TakingLonger, rig.Controller.View.Notice);
 
         rig.Transcriber.Complete("finally");
         await stopping;
-        Assert.Equal(OverlayPhase.Pasted, rig.Phase);
         Assert.Equal(["finally"], rig.Injector.Pasted);
+        Assert.Equal(OverlayPhase.Pasted, rig.Phase);
     }
 
     [Fact]
-    public async Task APressOnTheTakingLongerNotice_Cancels()
+    public async Task ASlowTranscription_StillCancels_OnAPressAfterStillTranscribing()
     {
         var (rig, stopping) = await TranscribingAsync();
-        rig.Timer.Advance(DictationController.SlowThreshold);
+        rig.Timer.Advance(TimeSpan.FromSeconds(30));
 
-        await rig.Controller.HoldStart();
+        await rig.Controller.Tap();
+        Assert.Equal(OverlayNotice.StillTranscribing, rig.Controller.View.Notice);
+        await rig.Controller.Tap();
 
         Assert.True(rig.Transcriber.LastToken.IsCancellationRequested);
         Assert.Equal(OverlayPhase.Hidden, rig.Phase);
     }
 
     [Fact]
-    public async Task AFastTranscription_NeverShowsTakingLonger()
-    {
-        var rig = new Rig();
-        await rig.Controller.HoldStart();
-        rig.Timer.AdvanceMs(600); await rig.Controller.HoldEnd();
-
-        rig.Timer.Advance(TimeSpan.FromMinutes(1));
-
-        Assert.DoesNotContain(rig.Views, v => v.Notice == OverlayNotice.TakingLonger);
-    }
-
-    [Fact]
-    public async Task ACancelledSlowTranscription_NeverComesBackAsANotice()
+    public async Task TheStillTranscribingNotice_ReturnsToTranscribing()
     {
         var (rig, stopping) = await TranscribingAsync();
-        rig.Controller.Cancel();
-
-        rig.Timer.Advance(TimeSpan.FromMinutes(1));
-
-        Assert.Equal(OverlayPhase.Hidden, rig.Phase);
-    }
-
-    [Fact]
-    public async Task TheStillTranscribingNotice_ReturnsToTakingLonger_WhenItIsPastTheThreshold()
-    {
-        var (rig, stopping) = await TranscribingAsync();
-        rig.Timer.Advance(DictationController.SlowThreshold - TimeSpan.FromSeconds(1));
+        rig.Timer.Advance(TimeSpan.FromSeconds(20));
         await rig.Controller.Tap();
 
         rig.Timer.Advance(DictationController.NoticeDuration);
 
-        Assert.Equal(OverlayNotice.TakingLonger, rig.Controller.View.Notice);
+        Assert.Equal(OverlayPhase.Transcribing, rig.Phase);
     }
 
     // No text box / Paste failed ------------------------------------------------------------------

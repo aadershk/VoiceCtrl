@@ -6,8 +6,9 @@ import { createMockHost } from "../src/bridge/mock";
 import { Hub } from "../src/hub/Hub";
 import { installProfilesMock, SAMPLE_PROFILES } from "../src/hub/mockProfiles";
 import type { ProfilesScenario } from "../src/hub/mockProfiles";
+import { installStyleMock } from "../src/hub/mockStyle";
 import { installTranscriptionMock } from "../src/hub/mockTranscription";
-import { cleanupNote, exeName, profileError, profileSummary } from "../src/hub/profileCopy";
+import { cleanupNote, exeName, kindLayout, layoutFields, layoutNote, layoutOf, profileError, profileSummary } from "../src/hub/profileCopy";
 
 // Two macrotasks: the mock answers a command in one, and events it raises arrive in the next.
 const settle = async () => {
@@ -15,21 +16,24 @@ const settle = async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 };
 
-async function openProfiles(scenario: ProfilesScenario = {}) {
+/** Apps set differently (a Profile) live on the Style screen since 4.1 · 45. */
+async function openStyle(scenario: ProfilesScenario = {}) {
   const host = createMockHost();
+  installStyleMock(host);
   installProfilesMock(host, scenario);
   installTranscriptionMock(host);
   const bridge = createBridge(host.transport);
   const ready = await bridge.ready();
   render(<Hub bridge={bridge} snapshot={ready} />);
-  fireEvent.click(within(screen.getByRole("navigation", { name: "Hub" })).getByRole("button", { name: "Profiles" }));
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Hub" })).getByRole("button", { name: "Style" }));
   await settle();
   return host;
 }
 
-const list = () => within(screen.getByRole("region", { name: "Your profiles" }));
+const card = (name: string) => within(screen.getByRole("region", { name }));
 const appMenu = () => within(screen.getByRole("menu", { name: "Open apps" }));
 const toast = () => screen.getByRole("status");
+const choice = (group: string, option: string) => within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: option });
 const outlook = SAMPLE_PROFILES[0] as ProfileEntry;
 
 async function click(element: HTMLElement) {
@@ -37,24 +41,39 @@ async function click(element: HTMLElement) {
   await settle();
 }
 
-describe("Profiles copy", () => {
-  it("sums a Profile up the way the board does", () => {
-    expect(profileSummary(outlook)).toBe("Prose · Default cleanup · Email Layout");
-    expect(profileSummary({ ...outlook, formatting: "none", cleanup: "verbatim", emailLayout: false })).toBe("No formatting · Word for word");
-    expect(profileSummary({ ...outlook, style: "veryCasual", cleanup: "aggressive", emailLayout: false })).toBe(
-      "Very casual · Prose · Thorough cleanup",
+describe("Apps set differently: words", () => {
+  it("sums an app up by what differs from its kind, in plain words", () => {
+    expect(profileSummary(outlook)).toBe("“Friendly but professional”");
+    expect(profileSummary({ ...outlook, formatting: "none", cleanup: "verbatim", emailLayout: false })).toBe(
+      "How polished: As said · Laid out as plain text · “Friendly but professional”",
     );
+    expect(profileSummary({ ...outlook, style: "veryCasual", cleanup: "aggressive", instructions: "" })).toBe("Very casual · How polished: Polished");
+    expect(profileSummary({ ...outlook, instructions: "" })).toBe("Same as Email");
   });
 
-  it("names the Settings default under Cleanup", () => {
-    expect(cleanupNote("standard")).toBe("Word for word keeps every “um” and repeat. Default follows Settings (Standard).");
-    expect(cleanupNote("verbatim")).toContain("(Word for word)");
-    expect(cleanupNote(null)).toBe("Word for word keeps every “um” and repeat. Default follows Settings.");
+  it("reads Formatting and Email Layout as one layout, and writes it back", () => {
+    expect(layoutOf({ formatting: "prose", emailLayout: true })).toBe("email");
+    expect(layoutOf({ formatting: "structured", emailLayout: false })).toBe("aiPrompt");
+    expect(layoutOf({ formatting: "paragraphs", emailLayout: false })).toBe("document");
+    expect(layoutOf({ formatting: "none", emailLayout: false })).toBe("plain");
+    // Email keeps the formatting it had: Email Layout overrides it anyway.
+    expect(layoutFields("email", "prose")).toEqual({ formatting: "prose", emailLayout: true });
+    expect(layoutFields("chat", "none")).toEqual({ formatting: "prose", emailLayout: false });
+    expect(kindLayout("workChat")).toBe("chat");
+    expect(kindLayout("other")).toBe("plain");
   });
 
-  it("puts each error under its field", () => {
-    expect(profileError("appMissing", "")).toEqual({ field: "app", message: "Choose the app this Profile is for." });
-    expect(profileError("alreadyThere", "Slack")?.message).toBe("Slack already has a Profile. Edit that one instead.");
+  it("says what each choice means", () => {
+    expect(cleanupNote("standard")).toBe("Same as Settings follows How polished in Settings (Clean right now).");
+    expect(cleanupNote(null)).toBe("Same as Settings follows How polished in Settings.");
+    expect(layoutNote("chat", "workChat")).toBe("A chat message: sentences in a paragraph, never a line each.");
+    expect(layoutNote("plain", "other")).toBe("Plain text: no layout added.");
+    expect(layoutNote("document", "other")).toBe("A document: paragraphs, and a heading when you say one. Apps on the Other apps card get plain text.");
+  });
+
+  it("puts each error under its field, without the word Profile", () => {
+    expect(profileError("appMissing", "")).toEqual({ field: "app", message: "Choose the app to set differently." });
+    expect(profileError("alreadyThere", "Slack")?.message).toBe("Slack is already set differently. Edit that one instead.");
     expect(profileError("instructionsTooLong", "x")?.field).toBe("instructions");
     expect(profileError("toneTooLong", "x")?.field).toBe("instructions");
     expect(profileError("cleanupInvalid", "x")?.field).toBeNull();
@@ -67,156 +86,137 @@ describe("Profiles copy", () => {
   });
 });
 
-describe("Profiles screen", () => {
-  it("lists each Profile by app, with its summary", async () => {
-    await openProfiles();
+describe("Apps set differently on the Style screen", () => {
+  it("shows each one on its kind's card, with what differs", async () => {
+    await openStyle();
 
-    expect(screen.getByRole("heading", { name: "3 profiles" })).toBeTruthy();
-    expect(list().getByText("Outlook")).toBeTruthy();
-    expect(list().getByText("Structured · Word for word")).toBeTruthy();
-    expect(list().getByText("Very casual · Prose · Light cleanup")).toBeTruthy();
+    expect(card("Work chat").getByText("Very casual · How polished: Light · “Bullet my status updates”")).toBeTruthy();
+    expect(card("Email").getByText("“Friendly but professional”")).toBeTruthy();
+    expect(card("AI tools and code").getByText("How polished: As said · “Technical, keep terms exact”")).toBeTruthy();
+    // A card with none looks as it did before.
+    expect(card("Personal chat").queryByText("Set differently")).toBeNull();
+    expect(screen.queryByText(/Profile/)).toBeNull();
   });
 
-  it("explains Profiles when there are none", async () => {
-    await openProfiles({ profiles: [] });
+  it("sets an open app differently", async () => {
+    await openStyle();
 
-    expect(screen.getByRole("heading", { name: "No Profiles yet" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Your profiles" })).toBeNull();
-  });
-
-  it("adds a Profile for an open app", async () => {
-    await openProfiles();
-
-    await click(screen.getByRole("button", { name: "Add profile" }));
-    // Add opens straight onto the open apps; ones with a Profile can't be picked twice.
+    await click(screen.getByRole("button", { name: "Set an app differently" }));
+    // It opens straight onto the open apps; ones already set differently can't be picked twice.
     expect((appMenu().getByRole("menuitem", { name: /Slack/ }) as HTMLButtonElement).disabled).toBe(true);
     await click(appMenu().getByRole("menuitem", { name: /Word/ }));
-    // Word is a document app: its Style follows Documents until one is picked (ticket 56).
-    expect(screen.getByRole("radio", { name: "Same as Documents" }).getAttribute("aria-checked")).toBe("true");
-    await click(within(screen.getByRole("radiogroup", { name: "Style" })).getByRole("radio", { name: "Formal" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "How I write here" }), { target: { value: "Short paragraphs" } });
-    await click(within(screen.getByRole("radiogroup", { name: "Cleanup" })).getByRole("radio", { name: "Word for word" }));
-    await click(screen.getByRole("switch", { name: "Email Layout" }));
-    await click(screen.getByRole("button", { name: "Save profile" }));
+    // Word starts as a Documents app gets it, so saving it alone changes nothing.
+    expect(choice("Style here", "Same as Documents").getAttribute("aria-checked")).toBe("true");
+    expect(choice("How polished here", "Same as Settings").getAttribute("aria-checked")).toBe("true");
+    expect(choice("Laid out as", "Document").getAttribute("aria-checked")).toBe("true");
 
-    expect(toast().textContent).toContain("Saved the Word profile");
-    // Word starts from what it gets without a Profile: Paragraphs (ticket 55).
-    expect(list().getByText("Formal · Paragraphs · Word for word · Email Layout")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "4 profiles" })).toBeTruthy();
+    await click(choice("Style here", "Formal"));
+    fireEvent.change(screen.getByRole("textbox", { name: "How I write here" }), { target: { value: "Short paragraphs" } });
+    await click(choice("How polished here", "As said"));
+    await click(choice("Laid out as", "Email"));
+    await click(screen.getByRole("button", { name: "Save" }));
+
+    expect(toast().textContent).toContain("Saved Word");
+    expect(card("Documents").getByText("Formal · How polished: As said · Laid out as an email · “Short paragraphs”")).toBeTruthy();
   });
 
-  // Ticket 55: email apps are laid out as emails without a Profile, so a new one starts that way.
-  it("starts a new Profile with the Email Layout the app gets today", async () => {
-    await openProfiles({ profiles: [] });
+  it("starts a new app with the layout its kind gives it", async () => {
+    await openStyle({ profiles: [] });
 
-    await click(screen.getAllByRole("button", { name: "Add profile" })[0] as HTMLElement);
+    await click(screen.getByRole("button", { name: "Set an app differently" }));
     await click(appMenu().getByRole("menuitem", { name: /Outlook/ }));
-    expect(screen.getByRole("switch", { name: "Email Layout" }).getAttribute("aria-checked")).toBe("true");
+    expect(choice("Laid out as", "Email").getAttribute("aria-checked")).toBe("true");
 
     await click(screen.getByRole("button", { name: "Change app" }));
     await click(appMenu().getByRole("menuitem", { name: /Microsoft Teams/ }));
-    expect(screen.getByRole("switch", { name: "Email Layout" }).getAttribute("aria-checked")).toBe("false");
+    expect(choice("Laid out as", "Chat").getAttribute("aria-checked")).toBe("true");
   });
 
   it("needs an app before it saves", async () => {
-    await openProfiles();
+    await openStyle();
 
-    await click(screen.getByRole("button", { name: "Add profile" }));
+    await click(screen.getByRole("button", { name: "Set an app differently" }));
     fireEvent.keyDown(appMenu().getAllByRole("menuitem")[0] as HTMLElement, { key: "Escape" });
     await settle();
-    await click(screen.getByRole("button", { name: "Save profile" }));
+    // The choices wait for an app.
+    expect(screen.queryByRole("radiogroup", { name: "Style here" })).toBeNull();
+    await click(screen.getByRole("button", { name: "Save" }));
 
-    expect(screen.getByRole("alert").textContent).toBe("Choose the app this Profile is for.");
+    expect(screen.getByRole("alert").textContent).toBe("Choose the app to set differently.");
     // Esc closed the menu only: the editor is still open.
-    expect(screen.getByRole("button", { name: "Save profile" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
-  it("starts a new Profile's Formatting from what the app gets today, until the user picks one", async () => {
-    await openProfiles({ profiles: [] });
-    const formatting = () => within(screen.getByRole("radiogroup", { name: "Formatting" }));
+  it("edits one in place, and its own app stays pickable", async () => {
+    await openStyle();
 
-    await click(screen.getAllByRole("button", { name: "Add profile" })[0] as HTMLElement);
-    await click(appMenu().getByRole("menuitem", { name: /Visual Studio Code/ }));
-    expect(formatting().getByRole("radio", { name: "Structured" }).getAttribute("aria-checked")).toBe("true");
-
-    await click(formatting().getByRole("radio", { name: "Prose" }));
-    await click(screen.getByRole("button", { name: "Change app" }));
-    await click(appMenu().getByRole("menuitem", { name: /Word/ }));
-    expect(formatting().getByRole("radio", { name: "Prose" }).getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("edits a Profile in place, and its own app stays pickable", async () => {
-    await openProfiles();
-
-    await click(list().getByRole("button", { name: "Edit the Outlook profile" }));
-    expect(screen.getByText("OUTLOOK.exe")).toBeTruthy();
-    expect(screen.getByText("Word for word keeps every “um” and repeat. Default follows Settings (Standard).")).toBeTruthy();
+    await click(card("Email").getByRole("button", { name: "Edit how Outlook is set" }));
+    expect(screen.getByText("OUTLOOK.exe · Email")).toBeTruthy();
+    expect(screen.getByText("Same as Settings follows How polished in Settings (Clean right now).")).toBeTruthy();
 
     await click(screen.getByRole("button", { name: "Change app" }));
     expect((appMenu().getByRole("menuitem", { name: /Outlook/ }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.keyDown(appMenu().getAllByRole("menuitem")[0] as HTMLElement, { key: "Escape" });
     await settle();
 
-    await click(within(screen.getByRole("radiogroup", { name: "Formatting" })).getByRole("radio", { name: "Structured" }));
-    await click(screen.getByRole("button", { name: "Save profile" }));
+    await click(choice("Laid out as", "Document"));
+    await click(screen.getByRole("button", { name: "Save" }));
 
-    expect(list().getByText("Structured · Default cleanup · Email Layout")).toBeTruthy();
+    expect(card("Email").getByText("Laid out as a document · “Friendly but professional”")).toBeTruthy();
   });
 
-  // Ticket 56: one app's own Style and "How I write here", in place of the old Tone box.
-  it("gives one app its own Style and a note on how to write there", async () => {
-    await openProfiles();
+  it("gives one app its own Style, or the card's again", async () => {
+    await openStyle();
 
-    await click(list().getByRole("button", { name: "Edit the Slack profile" }));
-    expect(screen.getByRole("radio", { name: "Very casual" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("Same as Work chat follows the Style screen.")).toBeTruthy();
+    await click(card("Work chat").getByRole("button", { name: "Edit how Slack is set" }));
+    expect(choice("Style here", "Very casual").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Same as Work chat follows its card above.")).toBeTruthy();
     expect((screen.getByRole("textbox", { name: "How I write here" }) as HTMLInputElement).value).toBe("Bullet my status updates");
 
-    await click(screen.getByRole("radio", { name: "Same as Work chat" }));
-    await click(screen.getByRole("button", { name: "Save profile" }));
+    await click(choice("Style here", "Same as Work chat"));
+    await click(screen.getByRole("button", { name: "Save" }));
 
-    expect(list().getByText("Prose · Light cleanup")).toBeTruthy();
+    expect(card("Work chat").getByText("How polished: Light · “Bullet my status updates”")).toBeTruthy();
   });
 
-  it("keeps the words of an AI tool's Profile as said, unless it is given a Style", async () => {
-    await openProfiles();
+  it("keeps the words of an AI tool as said, unless it is given a Style", async () => {
+    await openStyle();
 
-    await click(list().getByRole("button", { name: "Edit the Visual Studio Code profile" }));
+    await click(card("AI tools and code").getByRole("button", { name: "Edit how Visual Studio Code is set" }));
 
-    expect(screen.getByRole("radio", { name: "Same as AI tools and code" }).getAttribute("aria-checked")).toBe("true");
+    expect(choice("Style here", "Same as AI tools and code").getAttribute("aria-checked")).toBe("true");
     expect(screen.getByText("Same as AI tools and code keeps your words and capitals as said.")).toBeTruthy();
   });
 
   it("puts a note that is too long under its field", async () => {
-    await openProfiles();
+    await openStyle();
 
-    await click(list().getByRole("button", { name: "Edit the Outlook profile" }));
+    await click(card("Email").getByRole("button", { name: "Edit how Outlook is set" }));
     fireEvent.change(screen.getByRole("textbox", { name: "How I write here" }), { target: { value: "x".repeat(201) } });
-    await click(screen.getByRole("button", { name: "Save profile" }));
+    await click(screen.getByRole("button", { name: "Save" }));
 
     expect(screen.getByRole("alert").textContent).toBe("Keep it to 200 characters or fewer.");
   });
 
-  it("deletes a Profile, and Undo puts it back", async () => {
-    await openProfiles();
+  it("removes one, and Undo puts it back", async () => {
+    await openStyle();
 
-    await click(list().getByRole("button", { name: "Edit the Slack profile" }));
-    await click(screen.getByRole("button", { name: "Delete profile" }));
+    await click(card("Work chat").getByRole("button", { name: "Edit how Slack is set" }));
+    await click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(toast().textContent).toContain("Deleted the Slack profile");
-    expect(screen.getByRole("heading", { name: "2 profiles" })).toBeTruthy();
+    expect(toast().textContent).toContain("Slack follows Work chat again");
+    expect(card("Work chat").queryByText("Set differently")).toBeNull();
 
     await click(within(toast()).getByRole("button", { name: "Undo" }));
 
-    expect(list().getByText("Slack")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "3 profiles" })).toBeTruthy();
+    expect(card("Work chat").getByText("Very casual · How polished: Light · “Bullet my status updates”")).toBeTruthy();
   });
 
-  it("offers no Delete while adding", async () => {
-    await openProfiles();
+  it("offers no Remove while adding", async () => {
+    await openStyle();
 
-    await click(screen.getByRole("button", { name: "Add profile" }));
+    await click(screen.getByRole("button", { name: "Set an app differently" }));
 
-    expect(screen.queryByRole("button", { name: "Delete profile" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 });

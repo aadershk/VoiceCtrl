@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { OfflinePack, SmartCleanupTier, TranscriptionModePreference } from "../../bridge/contracts.g";
-import { Segmented, Switch } from "../../design/components";
+import type { OfflinePack, TranscriptionModePreference } from "../../bridge/contracts.g";
+import { Segmented } from "../../design/components";
+import type { CleanupLevel } from "../../setup/flow";
 import { useHub } from "../hubContext";
 import type { GroupRows } from "./dictationRows";
 import { ApiKeyControl } from "./ApiKeyControl";
 import type { KeyEdit } from "./ApiKeyControl";
 import { OfflineModelsControl } from "./OfflineModelsControl";
+import { ModelControl } from "./ModelControl";
 import { OtherProviderControl } from "./OtherProviderControl";
 import { KEY_HINTS, PROVIDERS, PROVIDER_NAMES, keyName } from "./providers";
-import { PACK_NAMES, packDownloadLine, packLanguages } from "./packs";
-import { SmartCleanupControl } from "./SmartCleanupControl";
-import { TIER_HINTS, TIER_NAMES, tierDownloadLine } from "./smartCleanup";
+import { HowPolishedControl, downloadSize, howPolishedLine, needsDownload } from "./HowPolished";
+import { NEW_MODEL_NAMES, PACK_NAMES, packDownloadLine, packLanguages } from "./packs";
 import { useTranscriptionSettings } from "./useTranscriptionSettings";
 
 const modeOptions = [
@@ -20,18 +21,10 @@ const modeOptions = [
   { value: "offline", label: "Offline" },
 ] as const satisfies readonly { value: TranscriptionModePreference; label: string }[];
 
-// The stored names, with the friendlier labels people see: verbatim is "Word for word",
-// aggressive is "Thorough" (research 10).
-const cleanupOptions = [
-  { value: "verbatim", label: "Word for word" },
-  { value: "light", label: "Light" },
-  { value: "standard", label: "Standard" },
-  { value: "aggressive", label: "Thorough" },
-] as const;
-
 /**
- * The Transcription group (slice 22): Mode, the Online provider and its key (ticket 60: Gemini,
- * NVIDIA, OpenAI or Other, with Other's address and model), Default cleanup and Offline models.
+ * The Online and Offline group (slice 22): Mode, the Online provider and its key (ticket 60: Gemini,
+ * NVIDIA, OpenAI or Other, with Other's address and model), shown only where Online can run (4.1 · 44),
+ * How polished, the one cleanup control (4.1 · 44), and Offline models.
  * Every change is saved by the host and applies to the next Dictation; the rows follow
  * `settings.transcription`. The key's typing state lives here, because what it says (checking, or
  * that the key didn't work) replaces the row's description.
@@ -42,20 +35,22 @@ export function useTranscriptionRows(): GroupRows {
   const [edit, setEdit] = useState<KeyEdit | null>(null);
   const previous = useRef(view);
 
-  // A pack finishing is worth saying: the download ran in the background of whatever they were doing.
+  // A download finishing is worth saying: it ran in the background of whatever they were doing. One
+  // effect for both rows, since each needs the view from before this change.
   useEffect(() => {
     const before = previous.current;
     previous.current = view;
-    if (view && before?.downloadingPack && !view.downloadingPack && view.installedPack === before.downloadingPack) {
-      toast(`${PACK_NAMES[view.installedPack]} installed. Offline now uses it.`);
+    if (!view || !before) return;
+    if (before.downloadingPack !== null && view.downloadingPack === null) {
+      if (before.downloadingPack !== before.installedPack) {
+        if (view.installedPack === before.downloadingPack) toast(`${PACK_NAMES[view.installedPack]} installed. Offline now uses it.`);
+      } else if (view.speechModelOffer === null) {
+        // 4.1's model replaced 4.0's (4.1 · 35); after a Cancel the offer is back instead.
+        toast(`${NEW_MODEL_NAMES[view.installedPack]} installed. Offline now uses it.`);
+      }
     }
-  }, [view, toast]);
-
-  // The same for the language model Smart cleanup runs.
-  useEffect(() => {
-    const before = previous.current;
-    if (view && before?.smartCleanupDownloading && !view.smartCleanupDownloading && view.smartCleanupInstalled === before.smartCleanupDownloading) {
-      toast(`Smart cleanup is ready (${TIER_NAMES[view.smartCleanupInstalled]} model).`);
+    if (before.smartCleanupDownloading && !view.smartCleanupDownloading && view.smartCleanupInstalled && !view.smartCleanupRetired) {
+      toast("The cleanup model is ready. Offline now tidies your words.");
     }
   }, [view, toast]);
 
@@ -84,17 +79,37 @@ export function useTranscriptionRows(): GroupRows {
     }
   }, [bridge, edit, toast]);
 
-  const removeSmartCleanup = useCallback(async () => {
+  const removeModel = useCallback(async () => {
     const confirmed = await confirm({
-      title: "Remove the Smart cleanup model?",
-      body: "Smart cleanup turns off and the download is deleted from this PC. Offline keeps working with its plain cleanup. You can download it again later.",
+      title: "Remove the cleanup model?",
+      body: "It's deleted from this PC. As said needs no model; picking another level downloads it again.",
       confirmLabel: "Remove",
     });
     if (confirmed) {
       await bridge.call("settings.removeSmartCleanup", {});
-      toast("Smart cleanup removed");
+      toast("Cleanup model removed");
     }
   }, [bridge, confirm, toast]);
+
+  // A level that tidies on this PC, with no model to do it, says the download's size first (4.1 · 44).
+  const pickLevel = useCallback(
+    async (level: CleanupLevel) => {
+      if (!view) return;
+      const download = needsDownload(view, level);
+      if (download) {
+        const size = downloadSize(view);
+        const confirmed = await confirm({
+          title: "Download the cleanup model?",
+          body: `Light, Clean and Polished tidy your words with a model that runs on this PC. It's a one-time download of ${size}, and Offline keeps your words as you said them until it's done.`,
+          confirmLabel: `Download · ${size}`,
+          danger: false,
+        });
+        if (!confirmed) return;
+      }
+      await bridge.call("settings.setDefaultCleanup", { level, download });
+    },
+    [bridge, confirm, view],
+  );
 
   const providerName = view ? PROVIDER_NAMES[view.provider] : "";
   const remove = useCallback(async () => {
@@ -158,30 +173,21 @@ export function useTranscriptionRows(): GroupRows {
         onRemove={() => void remove()}
       />
     ),
-    "default-cleanup": (
-      <Segmented
-        label="Default cleanup"
-        options={cleanupOptions}
-        value={cleanupValue(view.defaultCleanup)}
-        onChange={(level) => void bridge.call("settings.setDefaultCleanup", { level })}
+    "online-model": view.model ? (
+      <ModelControl
+        row={view.model}
+        loadNewer={async () => (await bridge.call("settings.newerModels", {})).models}
+        onPick={async (model) => (await bridge.call("settings.pickModel", { model })).check}
+        toast={toast}
       />
-    ),
-    "smart-cleanup": (
-      <Switch label="Smart cleanup" checked={view.smartCleanup && (view.smartCleanupInstalled !== null || view.smartCleanupDownloading !== null)} onChange={(on) => void bridge.call("settings.setSmartCleanup", { on })} />
-    ),
-    "smart-cleanup-model": (
-      <SmartCleanupControl
-        view={view}
-        onPick={(tier: SmartCleanupTier) => void bridge.call("settings.pickSmartCleanup", { tier })}
-        onCancel={() => void bridge.call("settings.cancelSmartCleanup", {})}
-        onRemove={() => void removeSmartCleanup()}
-      />
-    ),
+    ) : null,
+    "default-cleanup": <HowPolishedControl view={view} onPick={(level) => void pickLevel(level)} />,
     "offline-models": (
       <OfflineModelsControl
         view={view}
         landing={isLanding("offline-models")}
         onPick={(pack: OfflinePack) => void bridge.call("settings.pickOfflinePack", { pack })}
+        onUpgrade={() => void bridge.call("settings.acceptSpeechModelOffer", {})}
         onCancel={() => void bridge.call("settings.cancelOfflinePack", {})}
       />
     ),
@@ -190,16 +196,29 @@ export function useTranscriptionRows(): GroupRows {
   const notes: Record<string, ReactNode> = {};
   const descriptions: Record<string, ReactNode> = {};
   const labels: Record<string, string> = { "api-key": keyName(view.provider) };
-  const hidden = view.provider === "other" ? [] : ["other-provider"];
+  // Offline never uses a provider or a key, so their rows go; Quick Find lands on Mode for them.
+  const offline = view.mode === "offline";
+  const hidden = offline
+    ? ["online-provider", "api-key", "other-provider", "online-model"]
+    : view.provider === "other" || !view.model ? ["online-model"] : ["other-provider"];
+  const standIns: Record<string, string> = offline ? { "online-provider": "mode", "api-key": "mode", "online-model": "mode" } : {};
 
   // The Mode and the provider rows name the chosen provider (ticket 60).
   descriptions.mode = `Auto uses Online (${providerName}) when you are connected and Offline when you are not.`;
-  const backups = view.savedKeys.filter((p) => p !== view.provider).map((p) => PROVIDER_NAMES[p]);
+  // OpenAI and Other cost more, so a fallback uses them only once the person said yes (4.1 · 83).
+  const backups = view.savedKeys
+    .filter((p) => p !== view.provider && (view.pricierFallback === true || (p !== "openAi" && p !== "other")))
+    .map((p) => PROVIDER_NAMES[p]);
   descriptions["online-provider"] =
     `Online sends your audio and text only to ${providerName}. ` +
     (backups.length > 0
       ? `If it is busy, VoiceCtrl tries your ${backups.join(" and ")} key, then Offline.`
       : "If it is busy, VoiceCtrl tries your other saved keys, then Offline.");
+
+  // A paid key with a small prepaid balance can't run up a bill (4.1 · 83).
+  if (view.provider === "gemini") {
+    descriptions["api-key"] = "Stored on this PC only. Add $5 of prepaid credit in AI Studio: at $0 the key stops, so there's no surprise bill.";
+  }
 
   if (view.provider === "other" && (view.other.baseUrl === "" || view.other.model === "")) {
     notes["other-provider"] = "Add the address and the model, then your key.";
@@ -215,33 +234,34 @@ export function useTranscriptionRows(): GroupRows {
     notes["api-key"] = "That key didn't work · Try another";
   }
 
-  if (view.smartCleanupDownloading !== null && view.smartCleanupDownload !== null) {
-    if (view.smartCleanupDownload.state === "failed") {
-      notes["smart-cleanup-model"] = "The download stopped. Check your internet connection, then try again.";
-    } else {
-      descriptions["smart-cleanup-model"] = tierDownloadLine(view.smartCleanupDownloading, view.smartCleanupDownload);
-    }
-  } else if (view.smartCleanupInstalled !== null) {
-    descriptions["smart-cleanup-model"] = `${TIER_NAMES[view.smartCleanupInstalled]} model installed: ${TIER_HINTS[view.smartCleanupInstalled]}.`;
-  } else if (view.smartCleanup) {
-    notes["smart-cleanup-model"] = "Not downloaded yet, so Smart cleanup is off. Turn it on to download it; Offline uses its plain cleanup until then.";
-  }
+  const line = howPolishedLine(view, {
+    cancelDownload: () => void bridge.call("settings.cancelSmartCleanup", {}),
+    retryDownload: () => void bridge.call("settings.retrySmartCleanup", {}),
+    acceptSpeechOffer: () => void bridge.call("settings.acceptSpeechModelOffer", {}),
+    dismissSpeechOffer: () => void bridge.call("settings.dismissSpeechModelOffer", {}),
+    // With no key, Online would fail every Dictation: Auto stays Offline until the key box is filled.
+    useOnline: () => {
+      const hasKey = view.savedKeys.length > 0;
+      void bridge.call("settings.setMode", { mode: hasKey ? "online" : "auto" });
+      if (!hasKey) setEdit({ text: "", phase: "editing" });
+    },
+    dismissOnlineSuggestion: () => void bridge.call("settings.dismissOnlineSuggestion", {}),
+    turnOn: () => void bridge.call("settings.setSmartCleanup", { on: true }),
+    removeModel: () => void removeModel(),
+  });
+  if (line.note) notes["default-cleanup"] = line.note;
+  if (line.description) descriptions["default-cleanup"] = line.description;
 
   if (view.downloadingPack !== null && view.download !== null) {
     if (view.download.state === "failed") {
       notes["offline-models"] = "The download stopped. Check your internet connection, then try again.";
     } else {
-      descriptions["offline-models"] = packDownloadLine(view.downloadingPack, view.download);
+      descriptions["offline-models"] = packDownloadLine(view.downloadingPack, view.download, view.downloadingPack === view.installedPack);
     }
   } else if (view.installedPack !== "none") {
     const info = view.packs.find((p) => p.pack === view.installedPack);
     descriptions["offline-models"] = `${PACK_NAMES[view.installedPack]} installed${info ? ` · ${packLanguages(info)}` : ""}. Picking another pack replaces it.`;
   }
 
-  return { controls, notes, descriptions, labels, hidden };
-}
-
-/** A level nobody wrote (a hand-edited file) shows as Standard, which is what the host uses for it. */
-function cleanupValue(level: string): (typeof cleanupOptions)[number]["value"] {
-  return cleanupOptions.find((o) => o.value === level)?.value ?? "standard";
+  return { controls, notes, descriptions, labels, hidden, standIns };
 }

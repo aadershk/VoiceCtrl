@@ -6,7 +6,7 @@ namespace VoiceCtrl.Core.Tests.Transcription;
 
 public class DictationHistoryStoreTests : IDisposable
 {
-    private readonly List<string> _tempFiles = [];
+    private readonly List<string> _tempFolders = [];
     private readonly FakeClock _clock = new(new DateTimeOffset(2026, 9, 29, 9, 0, 0, TimeSpan.Zero));
 
     [Fact]
@@ -43,6 +43,36 @@ public class DictationHistoryStoreTests : IDisposable
         DictationRecord reloaded = Assert.Single(Load(path).Entries);
         Assert.Equal("Send it to Sarah.", reloaded.Text);
         Assert.Equal("Send it to John, actually, make that Sarah.", reloaded.Original);
+    }
+
+    [Fact]
+    public void AddRewrite_KeepsTheSavedRewritesName_AcrossReload_AndRestoreDropsIt()
+    {
+        string path = TempHistoryPath();
+        DictationHistoryStore store = Load(path);
+
+        Guid? id = store.AddRewrite("Clear text.", "Outlook", original: "um the text", rewriteName: "Polish");
+
+        DictationRecord reloaded = Assert.Single(Load(path).Entries);
+        Assert.Equal(id, reloaded.Id);
+        Assert.True(reloaded.IsRewrite);
+        Assert.Equal("Polish", reloaded.RewriteName);
+        Assert.Equal("um the text", reloaded.Original);
+
+        store.RestoreOriginal(reloaded.Id);
+        DictationRecord restored = Assert.Single(Load(path).Entries);
+        Assert.False(restored.IsRewrite);
+        Assert.Null(restored.RewriteName);
+    }
+
+    [Fact]
+    public void Add_WhenNothingIsKept_ReturnsNoId()
+    {
+        DictationHistoryStore store = Load(TempHistoryPath());
+        store.Keep = KeepDictations.None;
+
+        Assert.Null(store.Add("hello world"));
+        Assert.Null(store.AddRewrite("Clear.", null, "um", "Polish"));
     }
 
     [Fact]
@@ -310,23 +340,126 @@ public class DictationHistoryStoreTests : IDisposable
         Assert.Equal(3, store.Entries.Count);
     }
 
+    [Fact]
+    public void Add_CountsTheWordsAndSecondsSaid_AcrossReload_AndPastTheLast50()
+    {
+        string path = TempHistoryPath();
+        DictationHistoryStore store = Load(path);
+        DateTime started = _clock.GetUtcNow().UtcDateTime;
+
+        for (int i = 0; i < DictationHistoryStore.MaxEntries + 10; i++)
+        {
+            store.Add("send the deck today", "Slack", spoken: TimeSpan.FromSeconds(2));
+            _clock.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        DictationTotals totals = Assert.IsType<DictationTotals>(Load(path).Totals);
+        Assert.Equal(DictationHistoryStore.MaxEntries, Load(path).Entries.Count);
+        Assert.Equal(4 * 60, totals.Words);
+        Assert.Equal(2.0 * 60, totals.SpokenSeconds, precision: 6);
+        Assert.Equal(started, totals.SinceUtc);
+    }
+
+    [Fact]
+    public void Add_CountsTheWordsSaid_NotTheCleanedText_AndRewritesNotAtAll()
+    {
+        DictationHistoryStore store = DictationHistoryStore.ForTesting(clock: _clock);
+
+        store.Add("Send it to Sarah.", null, original: "um send it to John, actually\nmake that Sarah", spoken: TimeSpan.FromSeconds(4));
+        store.AddRewrite("A much longer rewritten paragraph than anything said.", null, original: "short", rewriteName: "Polish");
+
+        DictationTotals totals = Assert.IsType<DictationTotals>(store.Totals);
+        Assert.Equal(9, totals.Words);
+        Assert.Equal(4, totals.SpokenSeconds, precision: 6);
+    }
+
+    [Fact]
+    public void NothingCountedYet_HasNoTotals()
+    {
+        Assert.Null(Load(TempHistoryPath()).Totals);
+    }
+
+    [Fact]
+    public void ClearAll_SetsTheStatsBackToZero_OnDiskToo()
+    {
+        string path = TempHistoryPath();
+        DictationHistoryStore store = Load(path);
+        store.Add("hello world", spoken: TimeSpan.FromSeconds(1));
+
+        store.Clear();
+
+        Assert.Null(store.Totals);
+        Assert.Null(Load(path).Totals);
+        Assert.False(File.Exists(StatsPath(path)));
+    }
+
+    [Fact]
+    public void KeepNone_DeletesTheStats_AndStopsCounting_EvenWithNoDictationsKept()
+    {
+        string path = TempHistoryPath();
+        DictationHistoryStore store = Load(path, KeepDictations.Last24Hours);
+        store.Add("hello world", spoken: TimeSpan.FromSeconds(1));
+        _clock.Advance(TimeSpan.FromHours(30));
+        Assert.Empty(store.Entries);
+        int raised = 0;
+        store.Changed += () => raised++;
+
+        store.Keep = KeepDictations.None;
+        store.Add("not counted", spoken: TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, raised);
+        Assert.Null(store.Totals);
+        Assert.False(File.Exists(StatsPath(path)));
+
+        store.Keep = KeepDictations.Last50;
+        store.Add("counted again", spoken: TimeSpan.FromSeconds(1));
+        Assert.Equal(2, Assert.IsType<DictationTotals>(store.Totals).Words);
+    }
+
+    [Fact]
+    public void StartingWithKeepNone_DeletesStatsLeftOnDisk()
+    {
+        string path = TempHistoryPath();
+        Load(path).Add("hello world", spoken: TimeSpan.FromSeconds(1));
+
+        Assert.Null(Load(path, KeepDictations.None).Totals);
+        Assert.False(File.Exists(StatsPath(path)));
+    }
+
+    [Fact]
+    public void CorruptStats_StartAgainFromZero()
+    {
+        string path = TempHistoryPath();
+        File.WriteAllText(StatsPath(path), "{ not json");
+
+        DictationHistoryStore store = Load(path);
+        store.Add("one two", spoken: TimeSpan.FromSeconds(1));
+
+        Assert.Equal(2, Assert.IsType<DictationTotals>(Load(path).Totals).Words);
+    }
+
     private DictationHistoryStore Load(string path, KeepDictations keep = KeepDictations.Last50) =>
         DictationHistoryStore.Load(path, keep, _clock);
 
+    private static string StatsPath(string historyPath) =>
+        Path.Combine(Path.GetDirectoryName(historyPath)!, DictationHistoryStore.TotalsFileName);
+
+    /// <summary>A history.json in its own folder, because stats.json lives beside it.</summary>
     private string TempHistoryPath()
     {
-        string path = Path.Combine(Path.GetTempPath(), $"voicectrl-test-history-{Guid.NewGuid()}.json");
-        _tempFiles.Add(path);
-        return path;
+        string folder = Path.Combine(Path.GetTempPath(), $"voicectrl-test-history-{Guid.NewGuid()}");
+        Directory.CreateDirectory(folder);
+        _tempFolders.Add(folder);
+        return Path.Combine(folder, "history.json");
     }
 
     public void Dispose()
     {
-        foreach (string path in _tempFiles)
+        foreach (string folder in _tempFolders)
         {
-            if (File.Exists(path))
+            if (Directory.Exists(folder))
             {
-                File.Delete(path);
+                Directory.Delete(folder, recursive: true);
             }
         }
     }

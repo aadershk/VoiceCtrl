@@ -1,5 +1,8 @@
 /** The default bindings' words, shared by the status card, the tray flyout, Dictations and Setup. */
 
+/** Hands-free, said the same way in Setup, on the empty Dictations screen and in Settings (4.1 · 43). */
+export const HANDS_FREE = "Tap the talk keys twice to talk hands-free. Tap once more to finish.";
+
 /** "Hold Left Ctrl + Left Win to talk". */
 export function talkSentence(keys: readonly string[]): string {
   return `Hold ${keys.join(" + ")} to talk`;

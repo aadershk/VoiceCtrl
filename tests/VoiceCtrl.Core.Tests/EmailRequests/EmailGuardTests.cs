@@ -49,6 +49,25 @@ public class EmailGuardTests
             "Thanks for the update.\nThe plan works for me.\nHere is what I need:\n- the slides\n- the budget\n- the agenda",
             "Write an email to the team thanking them for the update and asking for the slides, the budget and the agenda."));
 
+    // Ticket 4.1 · 14: a vague time or amount is never made more exact than it was said.
+    [Theory]
+    [InlineData("I will be there at 11 a.m.", "Write an email to Tom saying I'll be there around 11.", "time")]
+    [InlineData("We will arrive at 7pm.", "Draft an email to Lena saying we'll arrive at 7.", "time")]
+    [InlineData("I will be there at 11.", "Write an email to Tom saying I'll be there around 11.", "hedge")]
+    [InlineData("I should be done by 5.", "Write to Mike and say I should be done by 5 or so.", "hedge")]
+    [InlineData("The repair will cost 200 euros.", "Reply to Ben saying the repair will cost about 200 euros.", "hedge")]
+    public void AVagueTimeOrAmountMadeExact_IsRefused(string body, string request, string kind) =>
+        Assert.Equal(kind, Check(body, request));
+
+    [Theory]
+    [InlineData("I will be there around 11.", "Write an email to Tom saying I'll be there around 11.")]
+    [InlineData("The repair will cost approximately 200 euros.", "Reply to Ben saying the repair will cost about 200 euros.")]
+    [InlineData("I should be done by 5 or so.", "Write to Mike and say I should be done by 5 or so.")]
+    [InlineData("The meeting is at 3 p.m. on Friday.", "Write an email to Jo saying the meeting is at 3pm on Friday.")]
+    [InlineData("Thank you for the notes on the trip.", "Write an email to Sam about the trip, thanking him for the notes.")]
+    public void AVagueTimeOrAmountKept_Passes(string body, string request) =>
+        Assert.Null(Check(body, request));
+
     [Fact]
     public void TheModelPrintingItsRules_IsRefused() =>
         Assert.Equal("prompt", Check("Reply with the body only. <request>", "Write an email to Tom saying hello."));

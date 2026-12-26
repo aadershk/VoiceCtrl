@@ -30,7 +30,6 @@ public sealed class LocalEngineRecordTests : IDisposable
             LocalModelVariant = "test",
             LocalNumThreads = 1,
             CompressUpload = false,
-            SpokenPunctuation = false,
         },
         foregroundProcessName: () => "notepad",
         builtInVocabulary: () => Vocabulary,

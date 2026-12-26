@@ -36,6 +36,19 @@ public sealed class UpdateCardTests
         Assert.Equal("4.1.0", UpdateCard.Visible(again, Now.AddDays(2)));
     }
 
+    /// <summary>4.1 · 79: the card's one line, kept across starts of the same version, gone with
+    /// the card, and never given to a start with no card.</summary>
+    [Fact]
+    public void ANote_RidesOnTheCard_AndGoesWithIt()
+    {
+        AppSection updated = UpdateCard.WithNote(UpdateCard.AtStart(new AppSection { LastRunVersion = "4.0.0" }, "4.1.0", Now), "Moved.");
+
+        Assert.Equal("Moved.", UpdateCard.VisibleNote(UpdateCard.AtStart(updated, "4.1.0", Now.AddDays(1)), Now.AddDays(1)));
+        Assert.Null(UpdateCard.VisibleNote(updated, Now.AddDays(7)));
+        Assert.Null(UpdateCard.VisibleNote(UpdateCard.Dismiss(updated), Now));
+        Assert.Null(UpdateCard.WithNote(new AppSection { LastRunVersion = "4.1.0" }, "Moved.").UpdateCard);
+    }
+
     [Fact]
     public void TheCard_LeavesSevenDaysAfterTheUpdate()
     {

@@ -14,6 +14,8 @@ export interface ConfirmOptions {
   title: string;
   body: string;
   confirmLabel: string;
+  /** False when confirming loses nothing (a download): the button isn't red. */
+  danger?: boolean;
 }
 
 /** What the Hub frame offers every screen. */

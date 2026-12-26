@@ -18,7 +18,7 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var server = new FakeModelServer();
         var reports = new List<long>();
 
-        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, new SyncProgress(reports.Add), CancellationToken.None);
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, new SyncProgress(reports.Add), CancellationToken.None, model: Unhashed);
 
         foreach (string name in Files)
         {
@@ -35,13 +35,13 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var server = new FakeModelServer { FailAfterBytes = 3_000 };
 
         await Assert.ThrowsAnyAsync<IOException>(() =>
-            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None));
+            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed));
         long onDisk = LocalModelDownloader.BytesOnDisk(_dir);
         Assert.Equal(3_000, onDisk);
 
         server.FailAfterBytes = null;
         var reports = new List<long>();
-        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, new SyncProgress(reports.Add), CancellationToken.None);
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, new SyncProgress(reports.Add), CancellationToken.None, model: Unhashed);
 
         Assert.Equal($"bytes={3_000}-", server.LastRange("encoder.int8.onnx"));
         Assert.Equal(server.Content("encoder.int8.onnx"), File.ReadAllBytes(Path.Combine(_dir, "encoder.int8.onnx")));
@@ -54,11 +54,11 @@ public sealed class LocalModelDownloaderTests : IDisposable
     {
         var server = new FakeModelServer { FailAfterBytes = 3_000 };
         await Assert.ThrowsAnyAsync<IOException>(() =>
-            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None));
+            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed));
 
         server.FailAfterBytes = null;
         server.IgnoreRange = true;
-        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None);
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed);
 
         Assert.Equal(server.Content("encoder.int8.onnx"), File.ReadAllBytes(Path.Combine(_dir, "encoder.int8.onnx")));
     }
@@ -70,7 +70,7 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var server = new FakeModelServer();
         File.WriteAllBytes(Path.Combine(_dir, "encoder.int8.onnx.download"), server.Content("encoder.int8.onnx"));
 
-        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None);
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed);
 
         Assert.Equal(server.Content("encoder.int8.onnx"), File.ReadAllBytes(Path.Combine(_dir, "encoder.int8.onnx")));
     }
@@ -81,7 +81,7 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var server = new FakeModelServer { StallAfterBytes = 1_000 };
 
         await Assert.ThrowsAsync<TimeoutException>(() =>
-            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, stallTimeout: TimeSpan.FromMilliseconds(100)));
+            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, stallTimeout: TimeSpan.FromMilliseconds(100), model: Unhashed));
     }
 
     [Fact]
@@ -90,8 +90,8 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var server = new FakeModelServer();
 
         await Task.WhenAll(
-            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None),
-            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None));
+            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed),
+            LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: Unhashed));
 
         Assert.True(LocalModelDownloader.IsFullyDownloaded(_dir));
         Assert.Equal(Files.Length, server.Requests);
@@ -104,9 +104,10 @@ public sealed class LocalModelDownloaderTests : IDisposable
         var requested = new List<string>();
         server.OnRequest = uri => requested.Add(uri.ToString());
 
-        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: OfflineModels.AllLanguages);
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: WithoutHashes(OfflineModels.AllLanguages));
 
-        Assert.All(requested, url => Assert.StartsWith("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/main/turbo-", url));
+        Assert.All(requested, url => Assert.StartsWith(
+            "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-", url));
         Assert.Equal(
             ["decoder.int8.onnx", "encoder.int8.onnx", "tokens.txt"],
             Directory.GetFiles(_dir).Select(path => Path.GetFileName(path)!).Order().ToArray());
@@ -129,7 +130,7 @@ public sealed class LocalModelDownloaderTests : IDisposable
     }
 
     [Fact]
-    public async Task AFileThatDoesNotMatchItsHash_IsDeletedAndFails()
+    public async Task AFileThatNeverMatchesItsHash_IsTriedTwice_ThenDeletedAndFails()
     {
         var server = new FakeModelServer();
         OfflineModel pinned = PinnedModel(new string('0', 64));
@@ -137,9 +138,71 @@ public sealed class LocalModelDownloaderTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: pinned));
 
+        Assert.Equal(2, server.Requests);
         Assert.False(File.Exists(Path.Combine(_dir, "model.gguf")));
         Assert.False(LocalModelDownloader.IsFullyDownloaded(_dir, pinned));
     }
+
+    [Fact]
+    public async Task ADamagedFile_IsFetchedAgainFromTheStart_AndKept()
+    {
+        var server = new FakeModelServer { DamageOnce = "model.gguf" };
+        OfflineModel pinned = PinnedModel(HashOf(server.Content("model.gguf")));
+        var reports = new List<long>();
+
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, new SyncProgress(reports.Add), CancellationToken.None, model: pinned);
+
+        Assert.Equal(2, server.Requests);
+        Assert.Null(server.LastRange("model.gguf"));
+        Assert.Equal(server.Content("model.gguf"), File.ReadAllBytes(Path.Combine(_dir, "model.gguf")));
+        Assert.Equal(5_000, reports[^1]);
+    }
+
+    [Fact]
+    public async Task AConnectionThatClosesEarlyWithoutAnError_IsCaughtByTheHash()
+    {
+        // The case a hash-less download can't see: the stream just ends, and a short file
+        // would be renamed into place as if it were whole.
+        var server = new FakeModelServer { CutOffOnceAt = 2_000 };
+        OfflineModel pinned = PinnedModel(HashOf(server.Content("model.gguf")));
+
+        await LocalModelDownloader.DownloadAllAsync(_dir, server.Client, null, CancellationToken.None, model: pinned);
+
+        Assert.Equal(2, server.Requests);
+        Assert.Equal(server.Content("model.gguf"), File.ReadAllBytes(Path.Combine(_dir, "model.gguf")));
+    }
+
+    [Theory]
+    [InlineData("English")]
+    [InlineData("European")]
+    [InlineData("All languages")]
+    [InlineData("Smart cleanup Standard")]
+    [InlineData("Smart cleanup Better")]
+    public void EveryShippedModelFile_IsPinnedAndHashed(string name)
+    {
+        OfflineModel model = name switch
+        {
+            "English" => OfflineModels.English,
+            "European" => OfflineModels.European,
+            "All languages" => OfflineModels.AllLanguages,
+            "Smart cleanup Standard" => SmartCleanupPacks.Standard,
+            _ => SmartCleanupPacks.Better,
+        };
+
+        Assert.All(model.Files, file =>
+        {
+            Assert.Matches("^[0-9a-f]{64}$", file.Sha256 ?? "");
+            Assert.True(file.Url is not null || model.Revision.Length == 40, $"{name}: {file.Remote} must come from a pinned commit");
+        });
+    }
+
+    /// <summary>The English model with its hashes taken off, so the fake server's bytes pass.</summary>
+    private static readonly OfflineModel Unhashed = WithoutHashes(OfflineModels.English);
+
+    private static OfflineModel WithoutHashes(OfflineModel model) =>
+        model with { Files = model.Files.Select(file => file with { Sha256 = null }).ToList() };
+
+    private static string HashOf(byte[] content) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
 
     private static OfflineModel PinnedModel(string sha256) => new(
         "llm-test",
@@ -190,6 +253,12 @@ public sealed class LocalModelDownloaderTests : IDisposable
 
         public bool IgnoreRange { get; set; }
 
+        /// <summary>The first request for this file gets one byte flipped.</summary>
+        public string? DamageOnce { get; set; }
+
+        /// <summary>The first response ends cleanly after this many bytes.</summary>
+        public int? CutOffOnceAt { get; set; }
+
         public int Requests { get; private set; }
 
         public Action<Uri>? OnRequest { get; set; }
@@ -225,6 +294,18 @@ public sealed class LocalModelDownloaderTests : IDisposable
             }
 
             byte[] body = content[(int)from..];
+            if (DamageOnce == name)
+            {
+                DamageOnce = null;
+                body[body.Length / 2] ^= 0xFF;
+            }
+
+            if (CutOffOnceAt is { } cutOff)
+            {
+                CutOffOnceAt = null;
+                body = body[..cutOff];
+            }
+
             var response = new HttpResponseMessage(from > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
             {
                 Content = new StreamContent(new FlakyStream(body, FailAfterBytes, StallAfterBytes)),

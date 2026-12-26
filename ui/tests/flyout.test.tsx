@@ -45,7 +45,7 @@ describe("The flyout's status line", () => {
 
   it("says to hold the talk keys when the Trigger Key is on", () => {
     expect(flyoutStatusLine(status({ kind: "ready", talkKeys: ["Left Ctrl", "Left Win"] }))).toBe("Ready · Hold Left Ctrl + Left Win to talk");
-    expect(flyoutStatusLine(status({ kind: "paused", paused: true, talkKeys: ["Left Ctrl", "Left Win"] }))).toBe("Paused · Your hotkeys do nothing");
+    expect(flyoutStatusLine(status({ kind: "paused", paused: true, talkKeys: ["Left Ctrl", "Left Win"] }))).toBe("Paused · Your keys do nothing");
   });
 
   it("says the double-tap does nothing while paused", () => {
@@ -87,12 +87,12 @@ describe("Tray flyout", () => {
     expect(mode("Auto").getAttribute("aria-checked")).toBe("false");
   });
 
-  it("disables Copy latest Transcription when there is none", async () => {
+  it("disables Copy latest Dictation when there is none", async () => {
     const { open } = await renderFlyout();
 
     await open({ hasLatest: false });
 
-    expect((item("Copy latest Transcription") as HTMLButtonElement).disabled).toBe(true);
+    expect((item("Copy latest Dictation") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("closes on a pick, then does it", async () => {
@@ -137,7 +137,7 @@ describe("Tray flyout", () => {
 
     await open({ hasLatest: true, mode: "online" });
 
-    expect((item("Copy latest Transcription") as HTMLButtonElement).disabled).toBe(false);
+    expect((item("Copy latest Dictation") as HTMLButtonElement).disabled).toBe(false);
     expect(mode("Online").getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(screen.getByRole("menu"));
   });

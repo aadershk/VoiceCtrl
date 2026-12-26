@@ -85,6 +85,9 @@ public sealed class ChainedRewriteClient : IRewriteClient, IDisposable
     public Task<string?> HearAsync(byte[] instructionAudio, CancellationToken cancellationToken) =>
         _clients.RunAsync("Online instruction", client => client.HearAsync(instructionAudio, cancellationToken), cancellationToken);
 
+    public Task<RewriteOutcome> ApplyAsync(string instruction, string source, CancellationToken cancellationToken) =>
+        _clients.RunAsync("Online rewrite", client => client.ApplyAsync(instruction, source, cancellationToken), cancellationToken);
+
     public Task PrewarmAsync(CancellationToken cancellationToken = default) =>
         _clients.Access.Chain() is [var first, ..] ? _clients.For(first).PrewarmAsync(cancellationToken) : Task.CompletedTask;
 

@@ -16,7 +16,7 @@ namespace VoiceCtrl.Web;
 internal sealed class WebSurface : IDisposable
 {
     // Links a page may open, in the default browser (spec §3). Everything else is dropped.
-    private static readonly string[] ExternalHosts = ["github.com", "aistudio.google.com", "typesafe.ai", "build.nvidia.com", "platform.openai.com"];
+    private static readonly string[] ExternalHosts = ["github.com", "aistudio.google.com", "build.nvidia.com", "platform.openai.com"];
 
     private readonly WebViewRuntime _runtime;
     private readonly IntPtr _parentWindow;

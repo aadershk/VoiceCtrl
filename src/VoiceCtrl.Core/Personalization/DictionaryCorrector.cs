@@ -46,7 +46,11 @@ public static partial class DictionaryCorrector
     /// the user's own word for what the recogniser writes, so they are replaced exactly and
     /// without the guards the guesses need: whole words only, ignoring case, longest first.
     /// </summary>
-    public static string Apply(string text, IReadOnlyList<DictionaryEntry> dictionary)
+    /// <param name="isOrdinaryWord">Ordinary English, from the built-in word list. Real words are
+    /// rewritten only when they are a term's own pieces or a several-word term spelled a little
+    /// differently (see <c>Pass</c>); null keeps the short <see cref="CommonWords"/> list as the
+    /// only guard.</param>
+    public static string Apply(string text, IReadOnlyList<DictionaryEntry> dictionary, Func<string, bool>? isOrdinaryWord = null)
     {
         if (dictionary.Count == 0 || string.IsNullOrEmpty(text))
         {
@@ -72,7 +76,7 @@ public static partial class DictionaryCorrector
             text = pattern.Replace(text, match => wordByPhrase[match.Value]);
         }
 
-        return Apply(text, dictionary.Select(entry => entry.Word).ToList());
+        return Apply(text, dictionary.Select(entry => entry.Word).ToList(), isOrdinaryWord);
     }
 
     /// <summary>
@@ -80,7 +84,7 @@ public static partial class DictionaryCorrector
     /// and each span of the transcript can be claimed once, so two similar terms cannot fight over
     /// the same words.
     /// </summary>
-    public static string Apply(string text, IReadOnlyList<string> terms)
+    public static string Apply(string text, IReadOnlyList<string> terms, Func<string, bool>? isOrdinaryWord = null)
     {
         if (terms.Count == 0 || string.IsNullOrEmpty(text))
         {
@@ -93,50 +97,29 @@ public static partial class DictionaryCorrector
             return text;
         }
 
-        bool[] claimed = new bool[words.Count];
-        var edits = new List<(int Start, int Length, string Replacement)>();
+        var pass = new Pass(text, words, isOrdinaryWord);
 
         // Longest first, measured in words then characters, so "Amsterdam Schiphol" gets the chance
         // to claim both words before a single-word "Schiphol" takes one of them.
-        foreach (string term in terms
+        List<string> ordered = terms
             .OrderByDescending(CountWords)
-            .ThenByDescending(term => term.Length))
+            .ThenByDescending(term => term.Length)
+            .ToList();
+
+        // Spelling before sound, across every term. Words already written as a term, or spelled
+        // like one, are settled before any guess by sound, the weaker evidence: "BibText" is
+        // BibTeX, and a longer term that only sounds alike (Budapest) must not take it first.
+        foreach (string term in ordered)
         {
-            int termWordCount = CountWords(term);
-            string termKey = PhoneticKey.Encode(term);
-
-            // The recogniser may have split a term ("kuber netties") or run two words together
-            // ("sherpaonnx"), so the span tried is the term's own word count and one either side.
-            foreach (int windowWords in WindowSizes(termWordCount))
-            {
-                for (int index = 0; index + windowWords <= words.Count; index++)
-                {
-                    if (IsAnyClaimed(claimed, index, windowWords))
-                    {
-                        continue;
-                    }
-
-                    int start = words[index].Index;
-                    Match lastWord = words[index + windowWords - 1];
-                    int length = lastWord.Index + lastWord.Length - start;
-                    ReadOnlySpan<char> candidate = text.AsSpan(start, length);
-
-                    bool sameShape = windowWords == termWordCount;
-                    if (!(sameShape && ShouldCorrect(candidate, term)) && !SoundsLike(candidate, term, termKey))
-                    {
-                        continue;
-                    }
-
-                    for (int offset = 0; offset < windowWords; offset++)
-                    {
-                        claimed[index + offset] = true;
-                    }
-
-                    edits.Add((start, length, term));
-                }
-            }
+            pass.MatchBySpelling(term);
         }
 
+        foreach (string term in ordered)
+        {
+            pass.MatchBySound(term);
+        }
+
+        List<(int Start, int Length, string Replacement)> edits = pass.Edits;
         if (edits.Count == 0)
         {
             return text;
@@ -150,6 +133,154 @@ public static partial class DictionaryCorrector
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>One run over a transcript: which words a term has claimed so far, and the edits.</summary>
+    private sealed class Pass(string text, MatchCollection words, Func<string, bool>? isOrdinaryWord)
+    {
+        private readonly bool[] _claimed = new bool[words.Count];
+
+        public List<(int Start, int Length, string Replacement)> Edits { get; } = [];
+
+        /// <summary>
+        /// Spans of the term's own length that are the term, or spelled within a few letters of
+        /// it. A span already written as the term changes nothing but keeps its words, so no
+        /// other term, nor this one with a neighbour swallowed ("TAP Air Portugal leaves"), can
+        /// rewrite them.
+        /// </summary>
+        public void MatchBySpelling(string term)
+        {
+            int termWordCount = CountWords(term);
+            for (int index = 0; index + termWordCount <= words.Count; index++)
+            {
+                if (IsAnyClaimed(index, termWordCount))
+                {
+                    continue;
+                }
+
+                (int start, int length) = SpanOf(index, termWordCount);
+                ReadOnlySpan<char> candidate = text.AsSpan(start, length);
+                if (candidate.SequenceEqual(term))
+                {
+                    Claim(index, termWordCount);
+                    continue;
+                }
+
+                // A real word never becomes a one-word term by its spelling ("later" is not LaTeX);
+                // a term of several words may still be just spelled differently ("kilometers").
+                bool caseOnly = candidate.Equals(term, StringComparison.OrdinalIgnoreCase);
+                if (!caseOnly && termWordCount == 1 && AllOrdinary(candidate))
+                {
+                    continue;
+                }
+
+                if (ShouldCorrect(candidate, term))
+                {
+                    Claim(index, termWordCount);
+                    Edits.Add((start, length, term));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Spans that sound like the term. The recogniser may have split a term ("kuber netties")
+        /// or run two words together ("sherpaonnx"), so the span tried is the term's own word
+        /// count and one either side.
+        /// </summary>
+        public void MatchBySound(string term)
+        {
+            int termWordCount = CountWords(term);
+            string termKey = PhoneticKey.Encode(term);
+            foreach (int windowWords in WindowSizes(termWordCount))
+            {
+                for (int index = 0; index + windowWords <= words.Count; index++)
+                {
+                    if (IsAnyClaimed(index, windowWords))
+                    {
+                        continue;
+                    }
+
+                    (int start, int length) = SpanOf(index, windowWords);
+                    ReadOnlySpan<char> candidate = text.AsSpan(start, length);
+
+                    // Real words that only sound like a term were most likely said as they are
+                    // ("both announced" is not Budapest). The one exception is a term said in
+                    // parts, which the recogniser writes as the term's own pieces: "voice control"
+                    // for VoiceCtrl, "stats models" for statsmodels. A span wider than the term
+                    // takes no real word that isn't such a piece: "Priya, thanks" sounded close
+                    // enough to a screen's "Berichtenbox" to lose the "thanks" (4.1 · 64).
+                    bool wider = windowWords > termWordCount;
+                    bool saidInParts = wider && StartsTerm(words[index].Value, term);
+                    if (!saidInParts && (wider ? AnyOrdinary(candidate) : AllOrdinary(candidate)))
+                    {
+                        continue;
+                    }
+
+                    if (SoundsLike(candidate, term, termKey))
+                    {
+                        Claim(index, windowWords);
+                        Edits.Add((start, length, term));
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether every word in the span is ordinary English. The speech model writes a word it
+        /// did not know as the nearest thing it does know, but a run of real words is far more
+        /// often what was said: on the bench, guesses onto such spans turned "free later" into
+        /// "free LaTeX", "weekend" into "conda" and "borrowed notes" into "parallel trends". Same
+        /// rule as the built-in list's: rewrite only what the speech model plainly did not know.
+        /// Without a word list (null) nothing counts as ordinary and only <see cref="CommonWords"/>
+        /// guards.
+        /// </summary>
+        private bool AllOrdinary(ReadOnlySpan<char> candidate) =>
+            isOrdinaryWord is not null && WordPattern().Matches(candidate.ToString()).All(word => isOrdinaryWord(word.Value));
+
+        /// <summary>Whether any word in the span is ordinary English; never without a word list.</summary>
+        private bool AnyOrdinary(ReadOnlySpan<char> candidate) =>
+            isOrdinaryWord is not null && WordPattern().Matches(candidate.ToString()).Any(word => isOrdinaryWord(word.Value));
+
+        private (int Start, int Length) SpanOf(int index, int count)
+        {
+            int start = words[index].Index;
+            Match lastWord = words[index + count - 1];
+            return (start, lastWord.Index + lastWord.Length - start);
+        }
+
+        private bool IsAnyClaimed(int index, int count)
+        {
+            for (int offset = 0; offset < count; offset++)
+            {
+                if (_claimed[index + offset])
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void Claim(int index, int count)
+        {
+            for (int offset = 0; offset < count; offset++)
+            {
+                _claimed[index + offset] = true;
+            }
+        }
+    }
+
+    /// <summary>Whether the term's letters begin with this word's ("voice" in VoiceCtrl). Three
+    /// letters at least, so a stray "an" or "the" never counts as a piece of a term.</summary>
+    private static bool StartsTerm(string firstWord, string term)
+    {
+        if (firstWord.Length < 3)
+        {
+            return false;
+        }
+
+        string termLetters = new(term.Where(char.IsLetterOrDigit).ToArray());
+        return termLetters.StartsWith(firstWord, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The term's own length in words first, so an exact-shape match claims its words
@@ -195,6 +326,13 @@ public static partial class DictionaryCorrector
 
         string candidateKey = PhoneticKey.Encode(candidateText);
         if (candidateKey.Length == 0 || candidateKey[0] != termKey[0])
+        {
+            return false;
+        }
+
+        // Written in capitals, it was heard as letters: "ETOS" may be another acronym, never a word
+        // like a screen's "Etsy" that only shares its sounds (4.1 · 64).
+        if (!candidateText.Any(char.IsLower) && term.Any(char.IsLower))
         {
             return false;
         }
@@ -303,19 +441,6 @@ public static partial class DictionaryCorrector
         }
 
         return previous[termLength] <= budget;
-    }
-
-    private static bool IsAnyClaimed(bool[] claimed, int index, int count)
-    {
-        for (int offset = 0; offset < count; offset++)
-        {
-            if (claimed[index + offset])
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static int CountWords(string term) => WordPattern().Matches(term).Count;

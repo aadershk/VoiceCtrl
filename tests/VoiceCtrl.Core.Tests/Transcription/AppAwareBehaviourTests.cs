@@ -222,6 +222,25 @@ public class ListLeadInTests
         Assert.Equal(expected, ListLeadIn.Restore(input, answer));
     }
 
+    // Ticket 71: an email's greeting, already on its own line above, is not put back a second time.
+    [Theory]
+    [InlineData(
+        "Hi Mark, before the meeting can you do three things, first book the room, second print the agenda.",
+        "Hi Mark,\n\nBefore the meeting, can you do three things:\n1. Book the room\n2. Print the agenda",
+        "Hi Mark,\n\nBefore the meeting, can you do three things:\n1. Book the room\n2. Print the agenda")]
+    [InlineData(
+        "Hi Mark, before the meeting can you do three things, first book the room, second print the agenda.",
+        "Hi Mark,\n\nThree things:\n1. Book the room\n2. Print the agenda",
+        "Hi Mark,\n\nBefore the meeting can you do three things:\n1. Book the room\n2. Print the agenda")]
+    [InlineData(
+        "Hi Mark, before the meeting can you do two things, first book the room, second print the agenda.",
+        "Hi Mark,\n\n1. Book the room\n2. Print the agenda",
+        "Hi Mark,\n\nBefore the meeting can you do two things:\n1. Book the room\n2. Print the agenda")]
+    public void AGreetingAboveTheList_IsNotRepeatedInTheLeadIn(string input, string answer, string expected)
+    {
+        Assert.Equal(expected, ListLeadIn.Restore(input, answer));
+    }
+
     [Theory]
     [InlineData("Two changes, first rename the helper, second add a test.", "Two changes:\n1. Rename the helper\n2. Add a test")]
     [InlineData("Quick update. Can you do two things. First X, second Y.", "Quick update. Can you do two things:\n1. X\n2. Y")]

@@ -53,11 +53,15 @@ internal static partial class RewriteBench
     {
         DictionaryEntry[] dictionary = (c.Dictionary ?? []).Select(word => new DictionaryEntry(word, [])).ToArray();
         int words = c.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
-        ModelRequest request = new(
-            RewriteText.System(dictionary), RewriteText.ExamplePairs, RewriteText.User(c.Instruction, c.Text),
-            MaxTokens: (int)(c.Text.Length / 2.5 * 2) + 160);
+        ModelRequest request = SmartCleanupService.RewriteRequest(c.Instruction, c.Text, dictionary);
 
-        using CancellationTokenSource timeout = new(SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Better, words));
+        // As the app does while the instruction is spoken (4.1 · 88), outside the timed wait.
+        if (Environment.GetEnvironmentVariable("BENCH_READAHEAD") == "1")
+        {
+            await llama.CompleteAsync(SmartCleanupService.ReadAheadRequest(c.Text, dictionary), CancellationToken.None);
+        }
+
+        using CancellationTokenSource timeout = new(SmartCleanupService.RewriteTimeoutFor(words));
         Stopwatch timer = Stopwatch.StartNew();
         string? raw;
         try

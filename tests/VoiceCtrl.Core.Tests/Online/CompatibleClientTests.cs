@@ -47,6 +47,8 @@ public sealed class CompatibleClientTests
         Assert.Null(audio["temperature"]);
         Assert.Null(audio["reasoning_effort"]);
         Assert.Equal("low", text["reasoning_effort"]!.GetValue<string>());
+        // gpt-audio and gpt-audio-mini shut down on 2027-01-20, and gpt-audio-1.5 has no mini.
+        Assert.Equal(["gpt-audio-1.5"], openAi.AudioModels);
     }
 
     [Fact]
@@ -145,6 +147,35 @@ public sealed class CompatibleClientTests
     }
 
     [Fact]
+    public async Task ASavedRewrite_GoesStraightToTheTextModel_WithItsWrittenInstruction()
+    {
+        var server = new FakeServer(_ => Reply("See you Friday."));
+        using var client = new CompatibleRewriteClient(() => Nvidia, () => Key, null, null, server);
+
+        RewriteOutcome outcome = await client.ApplyAsync("Make it shorter.", "I will see you on Friday then.", CancellationToken.None);
+
+        Assert.Equal("See you Friday.", outcome.Text);
+        JsonObject request = Assert.Single(server.Bodies);
+        Assert.Equal(OnlinePresets.NvidiaTextModel, request["model"]!.GetValue<string>());
+        Assert.DoesNotContain("audio", request.ToJsonString());
+        Assert.EndsWith("Instruction: Make it shorter.", request["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task SayingASavedRewritesName_AppliesItsInstruction()
+    {
+        var server = new FakeServer(body => body["model"]!.GetValue<string>() == OnlinePresets.NvidiaAudioModel
+            ? Reply("Polish, please.")
+            : Reply("See you Friday."));
+        using var client = new CompatibleRewriteClient(() => Nvidia, () => Key, null, null, server, () => [SavedRewrite.Polish]);
+
+        await client.RewriteAsync([1, 2, 3], "I will see you on Friday then.", CancellationToken.None);
+
+        string applied = server.Bodies[^1]["messages"]!.AsArray()[^1]!["content"]!.GetValue<string>();
+        Assert.EndsWith("Instruction: " + SavedRewrite.Polish.Instruction, applied);
+    }
+
+    [Fact]
     public void ALongRecording_IsCutAtItsQuietestMoments_IntoPiecesAProviderTakes()
     {
         byte[] wav = Wav(TimeSpan.FromSeconds(25), silenceAt: [TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(18)]);
@@ -196,6 +227,25 @@ public sealed class CompatibleClientTests
 
         Assert.Equal(expected, outcome.Result);
         Assert.Contains("/chat/completions", server.Paths.Single());
+    }
+
+    [Theory]
+    [InlineData("OK", KeyValidation.Valid)]
+    // Reasoning tokens count toward max_completion_tokens: a reply cut off before any text still proves the key.
+    [InlineData("", KeyValidation.Valid)]
+    public async Task TheKeyCheck_OnOpenAi_AsksTheTextModel_WithMaxCompletionTokens(string reply, KeyValidation expected)
+    {
+        var server = new FakeServer(_ => Reply(reply));
+        using var http = new HttpClient(server);
+        OnlineEndpoint openAi = OnlinePresets.For(OnlineProvider.OpenAi, new OtherProviderSettings());
+
+        KeyCheckOutcome outcome = await OnlineKeyValidator.CheckAsync(openAi, Key, http);
+
+        Assert.Equal(expected, outcome.Result);
+        JsonObject body = server.Bodies.Single();
+        Assert.Equal(OnlinePresets.OpenAiTextModel, body["model"]!.GetValue<string>());
+        Assert.Equal(16, body["max_completion_tokens"]!.GetValue<int>());
+        Assert.Null(body["max_tokens"]);
     }
 
     private static HttpResponseMessage Reply(string text) => new(HttpStatusCode.OK)

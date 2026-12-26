@@ -25,6 +25,8 @@ public sealed record OtherProviderSettings(string BaseUrl = "", string Model = "
 /// rather than one model doing both in one call.</param>
 /// <param name="TextReasoningEffort">Sent as <c>reasoning_effort</c> with the text models: the lowest
 /// a reasoning model accepts, since a Dictation's latency matters more than depth.</param>
+/// <param name="CapsCompletionTokens">Caps a reply with <c>max_completion_tokens</c>: OpenAI deprecated
+/// <c>max_tokens</c>, and its reasoning models refuse it. Other servers may know only <c>max_tokens</c>.</param>
 public sealed record OnlineEndpoint(
     OnlineProvider Provider,
     string BaseUrl,
@@ -36,7 +38,8 @@ public sealed record OnlineEndpoint(
     bool NoThink = false,
     bool SendsTemperature = true,
     bool TwoStep = false,
-    string? TextReasoningEffort = null)
+    string? TextReasoningEffort = null,
+    bool CapsCompletionTokens = false)
 {
     /// <summary><paramref name="model"/> is one of the text models, which may take a reasoning effort.</summary>
     public bool IsTextModel(string model) => model == TextModel || model == TextBackup;
@@ -66,11 +69,19 @@ public static class OnlinePresets
 {
     // ---- Model ids (measured 2026-10-21; see the ticket 60 PR for the numbers) ----
 
-    /// <summary>Gemini's primary: picked by the per-app, Style, email and Rewrite benches.</summary>
-    public const string GeminiModel = "gemini-3.6-flash";
+    /// <summary>Gemini 3.5 Flash-Lite: about $1 a month for typical use on a paid key and 500 free
+    /// requests a day (4.1 · 78). Answered a short clip in about 1 s while the bigger flash models hung.</summary>
+    public const string GeminiFlashLite = "gemini-3.5-flash-lite";
 
-    /// <summary>Answered a short clip in about 1 s while the bigger flash models hung.</summary>
-    public const string GeminiBackup = "gemini-3.5-flash-lite";
+    /// <summary>Gemini 3.6 Flash: picked by the per-app, Style, email and Rewrite benches, at twice
+    /// Flash-Lite's price (four times from 2027-01-01) and 20 free requests a day.</summary>
+    public const string GeminiFlash = "gemini-3.6-flash";
+
+    /// <summary>Gemini's primary since 4.1 · 83 (owner: Flash-Lite by default, 3.6 Flash opt-in).</summary>
+    public const string GeminiModel = GeminiFlashLite;
+
+    /// <summary>Asked when Flash-Lite is busy or slow.</summary>
+    public const string GeminiBackup = GeminiFlash;
 
     /// <summary>NVIDIA's only model that hears audio, and only as an audio_url data URI.</summary>
     public const string NvidiaAudioModel = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning";
@@ -81,10 +92,10 @@ public static class OnlinePresets
     /// <summary>The cleanest text of the NVIDIA screen, 0.5-2.1 s; covers super-vl's rare stall.</summary>
     public const string NvidiaTextBackup = "nvidia/nemotron-3-ultra-550b-a55b";
 
-    /// <summary>From OpenAI's docs: takes input_audio in chat completions. Not checked with a live key.</summary>
-    public const string OpenAiAudioModel = "gpt-audio";
-
-    public const string OpenAiAudioBackup = "gpt-audio-mini";
+    /// <summary>From OpenAI's docs: takes input_audio in chat completions. Not checked with a live key.
+    /// No backup: gpt-audio, gpt-audio-mini and the 4o audio models shut down on 2027-01-20, and 1.5
+    /// has no mini (deprecations page, 2026-12-08).</summary>
+    public const string OpenAiAudioModel = "gpt-audio-1.5";
 
     /// <summary>OpenAI's docs: "choose GPT-6.1 Sol to balance intelligence and cost".</summary>
     public const string OpenAiTextModel = "gpt-6.1-sol";
@@ -101,9 +112,9 @@ public static class OnlinePresets
 
     private static readonly OnlineEndpoint OpenAi = new(
         OnlineProvider.OpenAi, "https://api.openai.com/v1",
-        OpenAiAudioModel, OpenAiAudioBackup, OpenAiTextModel, OpenAiTextBackup, AudioInput.InputAudio, SendsTemperature: false,
+        OpenAiAudioModel, null, OpenAiTextModel, OpenAiTextBackup, AudioInput.InputAudio, SendsTemperature: false,
         // OpenAI's reasoning guide: "GPT-6.1 Sol does not support none or minimal", so low is the floor.
-        TextReasoningEffort: "low");
+        TextReasoningEffort: "low", CapsCompletionTokens: true);
 
     private static readonly Dictionary<OnlineProvider, ProviderKeyInfo> Keys = new()
     {
@@ -127,15 +138,35 @@ public static class OnlinePresets
 
     public static ProviderKeyInfo KeyInfoOf(OnlineProvider provider) => Keys[provider];
 
-    /// <summary>The endpoint for <paramref name="provider"/>. <paramref name="geminiModel"/> is the
-    /// primary model the advanced settings give Gemini, when they override it.</summary>
-    public static OnlineEndpoint For(OnlineProvider provider, OtherProviderSettings other, string? geminiModel = null) => provider switch
+    /// <summary>The endpoint for <paramref name="provider"/>. <paramref name="model"/> is the model the
+    /// person picked in Settings (4.1 · 83), or for Gemini the advanced settings' override: it hears the
+    /// Dictations, and for Gemini it writes the text too. NVIDIA's and OpenAI's text models stay ours.</summary>
+    public static OnlineEndpoint For(OnlineProvider provider, OtherProviderSettings other, string? model = null) => provider switch
     {
-        OnlineProvider.Gemini => geminiModel is { Length: > 0 } model ? Gemini with { AudioModel = model, TextModel = model } : Gemini,
-        OnlineProvider.Nvidia => Nvidia,
-        OnlineProvider.OpenAi => OpenAi,
+        OnlineProvider.Gemini => model is { Length: > 0 } gemini
+            ? Gemini with { AudioModel = gemini, AudioBackup = BackupFor(gemini), TextModel = gemini, TextBackup = BackupFor(gemini) }
+            : Gemini,
+        OnlineProvider.Nvidia => model is { Length: > 0 } nvidia ? Nvidia with { AudioModel = nvidia } : Nvidia,
+        OnlineProvider.OpenAi => model is { Length: > 0 } openAi ? OpenAi with { AudioModel = openAi } : OpenAi,
         _ => new(
             provider, other.BaseUrl.Trim().TrimEnd('/'), other.Model.Trim(), null,
             other.TextModel.Trim() is { Length: > 0 } text ? text : other.Model.Trim(), null, other.Audio),
     };
+
+    /// <summary>Gemini's backup for <paramref name="primary"/>: 3.6 Flash for Flash-Lite, and the
+    /// cheaper Flash-Lite for anything else, so a busy moment never moves someone to a pricier model.</summary>
+    public static string BackupFor(string primary) => primary == GeminiFlashLite ? GeminiFlash : GeminiFlashLite;
+
+    /// <summary>The models VoiceCtrl tested for each provider, recommended first, with a typical
+    /// month's cost (4.1 · 78: about 5,000 words a week). The Settings Model row lists these.</summary>
+    public static IReadOnlyList<TestedModel> TestedModels(OnlineProvider provider) => provider switch
+    {
+        OnlineProvider.Gemini => [new(GeminiFlashLite, "Flash-Lite", "~$1/mo"), new(GeminiFlash, "3.6 Flash", "~$2/mo")],
+        OnlineProvider.Nvidia => [new(NvidiaAudioModel, "Nemotron 3 Nano Omni", "Free to try")],
+        OnlineProvider.OpenAi => [new(OpenAiAudioModel, "GPT Audio 1.5", "~$10/mo")],
+        _ => [],
+    };
 }
+
+/// <summary>A model VoiceCtrl tested: its id, the name Settings shows, and a typical month's cost.</summary>
+public sealed record TestedModel(string Id, string Name, string MonthlyCost);

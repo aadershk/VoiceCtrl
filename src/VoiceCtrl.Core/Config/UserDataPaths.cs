@@ -48,7 +48,7 @@ public static class UserDataPaths
     /// theme.json and hotkey.json are only read once, by <see cref="V3Migration"/>.</summary>
     public static string Settings => Path.Combine(Root, SettingsFileName);
 
-    /// <summary>The Gemini and TypeSafe keys, DPAPI-encrypted; see <see cref="SecretsStore"/>.</summary>
+    /// <summary>The Online providers' keys, DPAPI-encrypted; see <see cref="SecretsStore"/>.</summary>
     public static string Secrets => Path.Combine(Root, SecretsFileName);
 
     /// <summary>Proper nouns and jargon the speaker uses, one per line.</summary>
@@ -68,8 +68,11 @@ public static class UserDataPaths
     /// only while its Settings switch is on.</summary>
     public static string EngineRecord => Path.Combine(Root, "engine-record.json");
 
-    /// <summary>Dictionary Suggestions the user ignored, one per line, so they never come back.</summary>
-    public static string IgnoredSuggestions => Path.Combine(Root, "suggestions-ignored.txt");
+    /// <summary>Which Dictionary words were Learned words, and how; see <see cref="Personalization.LearnedWords"/>.</summary>
+    public static string LearnedWords => Path.Combine(Root, "learned-words.txt");
+
+    /// <summary>4.0's ignored Dictionary Suggestions. Suggestions are gone (4.1 · 22); deleted at start.</summary>
+    public static string RetiredIgnoredSuggestions => Path.Combine(Root, "suggestions-ignored.txt");
 
     /// <summary>
     /// Creates a user-editable file with starter content if it does not exist yet, and returns the

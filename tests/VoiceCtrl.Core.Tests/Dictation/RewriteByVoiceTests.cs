@@ -28,7 +28,7 @@ public class RewriteByVoiceTests
 
         Assert.Equal(OverlayPhase.Listening, rig.Phase);
         Assert.True(rig.Controller.View.Rewrite);
-        Assert.Equal(1, rig.Rewriter.Prewarms);
+        Assert.True(SpinWait.SpinUntil(() => rig.Rewriter.Prewarms == 1, TimeSpan.FromSeconds(10)));
         Assert.Empty(rig.Transcriber.Calls);
     }
 
@@ -83,7 +83,7 @@ public class RewriteByVoiceTests
         Rig rig = await RewriteAsync(selected: null, rig => rig.Last.Set("I just dictated this."));
 
         Assert.Equal(["I just dictated this."], rig.Rewriter.Calls.Select(c => c.Source));
-        Assert.Equal(["copy", "select:I just dictated this."], rig.Selection.Asked);
+        Assert.Equal(["copy", "select:I just dictated this.", "still"], rig.Selection.Asked);
         Assert.Equal(["REWRITTEN"], rig.Injector.Pasted);
     }
 
@@ -93,13 +93,14 @@ public class RewriteByVoiceTests
         Rig rig = await RewriteAsync(selected: null, rig =>
         {
             rig.Last.Set("I just dictated this.");
-            rig.Selection.SelectPrecedingResult = false;
+            rig.Selection.Preceding = PrecedingText.NotThere;
         });
 
         Assert.Empty(rig.Injector.Pasted);
         Assert.Equal(OverlayPhase.Notice, rig.Phase);
         Assert.Equal(OverlayNotice.NothingToRewrite, rig.Controller.View.Notice);
         Assert.Equal("I just dictated this.", rig.Last.Text);
+        Assert.Empty(rig.Rewriter.Calls);
     }
 
     [Fact]
@@ -112,8 +113,50 @@ public class RewriteByVoiceTests
         Assert.Empty(rig.Injector.Pasted);
     }
 
+    /// <summary>4.1 · 84: selected as the user starts speaking, so they see what will be replaced.</summary>
     [Fact]
-    public async Task NothingSelected_TheLastDictationIsOnlySelectedOnceTheRewriteIsReady()
+    public async Task NothingSelected_TheLastDictationIsSelectedAtThePress()
+    {
+        var rig = new Rig();
+        rig.Last.Set("I just dictated this.");
+
+        await rig.Controller.RewriteHoldStart();
+
+        Assert.Equal(["copy", "select:I just dictated this."], rig.Selection.Asked);
+        rig.Timer.AdvanceMs(600); await rig.Controller.RewriteHoldEnd();
+    }
+
+    /// <summary>4.1 · 88: the text is read by the model while the user is still speaking.</summary>
+    [Theory]
+    [InlineData("The quick brown fox.", "The quick brown fox.")]
+    [InlineData(null, "I just dictated this.")]
+    public async Task TheTextFoundAtThePress_IsReadAheadDuringTheHold(string? selected, string readAhead)
+    {
+        var rig = new Rig();
+        rig.Selection.Selected = selected;
+        rig.Last.Set("I just dictated this.");
+
+        await rig.Controller.RewriteHoldStart();
+
+        Assert.True(SpinWait.SpinUntil(() => rig.Rewriter.ReadAhead.Count == 1, TimeSpan.FromSeconds(10)));
+        Assert.Equal([readAhead], rig.Rewriter.ReadAhead);
+        rig.Timer.AdvanceMs(600); await rig.Controller.RewriteHoldEnd();
+    }
+
+    [Fact]
+    public async Task NothingSelected_AndTheLastDictationIsNotBehindTheCaret_ReadsNothingAhead()
+    {
+        Rig rig = await RewriteAsync(selected: null, rig =>
+        {
+            rig.Last.Set("I just dictated this.");
+            rig.Selection.Preceding = PrecedingText.NotThere;
+        });
+
+        Assert.Empty(rig.Rewriter.ReadAhead);
+    }
+
+    [Fact]
+    public async Task NothingSelected_AFailedRewrite_LetsGoOfTheLastDictation()
     {
         Rig rig = await RewriteAsync(selected: null, rig =>
         {
@@ -122,7 +165,46 @@ public class RewriteByVoiceTests
         });
 
         // A failed rewrite must not leave the user's text highlighted, ready to be typed over.
-        Assert.Equal(["copy"], rig.Selection.Asked);
+        Assert.Equal(["copy", "select:I just dictated this.", "unselect"], rig.Selection.Asked);
+    }
+
+    [Fact]
+    public async Task NothingSelected_ACancel_LetsGoOfTheLastDictation()
+    {
+        var rig = new Rig();
+        rig.Last.Set("I just dictated this.");
+        await rig.Controller.RewriteHoldStart();
+
+        rig.Controller.Cancel();
+
+        Assert.True(SpinWait.SpinUntil(() => rig.Selection.Asked.Contains("unselect"), TimeSpan.FromSeconds(5)));
+        Assert.Empty(rig.Rewriter.Calls);
+    }
+
+    [Fact]
+    public async Task NothingSelected_AndTheSelectionWasLostMeanwhile_ChangesNothing()
+    {
+        Rig rig = await RewriteAsync(selected: null, rig =>
+        {
+            rig.Last.Set("I just dictated this.");
+            rig.Selection.StillThere = false;
+        });
+
+        Assert.Empty(rig.Injector.Pasted);
+        Assert.Equal(OverlayNotice.NothingToRewrite, rig.Controller.View.Notice);
+    }
+
+    [Fact]
+    public async Task NothingSelected_InACommandLine_TheDictationIsErasedRightBeforeThePaste()
+    {
+        Rig rig = await RewriteAsync(selected: null, rig =>
+        {
+            rig.Last.Set("fix the build");
+            rig.Selection.Preceding = PrecedingText.InTerminal;
+        });
+
+        Assert.Equal(["copy", "select:fix the build", "erase"], rig.Selection.Asked);
+        Assert.Equal(["REWRITTEN"], rig.Injector.Pasted);
     }
 
     [Fact]
@@ -146,12 +228,16 @@ public class RewriteByVoiceTests
     }
 
     [Fact]
-    public async Task SilentClip_ShowsNoSpeech_WithoutReadingTheSelection()
+    public async Task SilentClip_ShowsNoSpeech_AndLetsGoOfTheLastDictation()
     {
-        Rig rig = await RewriteAsync(arrange: rig => rig.Recorder.ClipLength = TimeSpan.FromMilliseconds(10));
+        Rig rig = await RewriteAsync(selected: null, rig =>
+        {
+            rig.Last.Set("I just dictated this.");
+            rig.Recorder.ClipLength = TimeSpan.FromMilliseconds(10);
+        });
 
         Assert.Equal(OverlayPhase.NoSpeech, rig.Phase);
-        Assert.Empty(rig.Selection.Asked);
+        Assert.Equal(["copy", "select:I just dictated this.", "unselect"], rig.Selection.Asked);
         Assert.Empty(rig.Rewriter.Calls);
     }
 

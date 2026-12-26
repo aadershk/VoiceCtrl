@@ -45,7 +45,8 @@ public static class HotkeyConflicts
             : null;
     }
 
-    private static bool IsLayoutSwitch(IReadOnlyList<int> vks)
+    /// <summary>Ctrl or Alt with Shift: what Windows switches the keyboard language with.</summary>
+    public static bool IsLayoutSwitch(IReadOnlyList<int> vks)
     {
         bool shift = vks.Any(vk => vk is NativeMethods.VK_LSHIFT or NativeMethods.VK_RSHIFT);
         bool ctrlOrAlt = vks.Any(vk => vk is NativeMethods.VK_LCONTROL or NativeMethods.VK_RCONTROL

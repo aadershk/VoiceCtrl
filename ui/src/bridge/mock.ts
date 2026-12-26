@@ -37,8 +37,9 @@ export const defaultSnapshot: AppSnapshot = {
   themePreference: "light",
   reducedMotion: false,
   version: "4.0.0",
-  status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: null, provider: "Gemini" },
+  status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: null, provider: "Gemini", usedUp: null },
   updatedTo: null,
+  updateNote: null,
 };
 
 export function createMockHost(snapshot: Partial<AppSnapshot> = {}): MockHost {

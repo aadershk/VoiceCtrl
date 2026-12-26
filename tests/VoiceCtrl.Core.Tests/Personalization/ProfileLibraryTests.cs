@@ -51,9 +51,9 @@ public class ProfileLibraryTests : IDisposable
     }
 
     [Fact]
-    public void TheSeedFile_ListsItsTwoProfiles_ByAppName()
+    public void FourOhsStarterFile_ListsItsTwoProfiles_ByAppName()
     {
-        File.WriteAllText(ProfilesPath, AppProfileTable.SeedContents);
+        File.WriteAllText(ProfilesPath, AppProfileTableTests.FourOhStarterFile);
 
         IReadOnlyList<ProfileEntry> profiles = _library.Profiles();
 
@@ -179,7 +179,7 @@ public class ProfileLibraryTests : IDisposable
     [Fact]
     public void Save_KeepsTheFilesCommentAndOtherProfiles()
     {
-        File.WriteAllText(ProfilesPath, AppProfileTable.SeedContents);
+        File.WriteAllText(ProfilesPath, AppProfileTableTests.FourOhStarterFile);
 
         _library.Save(original: null, Outlook());
 

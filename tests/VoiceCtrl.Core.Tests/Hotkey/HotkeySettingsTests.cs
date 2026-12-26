@@ -9,7 +9,7 @@ namespace VoiceCtrl.Core.Tests.Hotkey;
 public class HotkeySettingsTests
 {
     [Fact]
-    public void Defaults_AreTheCtrlDoubleTapPlusHoldLeftCtrlLeftWinToTalkAndLeftCtrlLeftShiftToRewrite()
+    public void Defaults_AreTheCtrlDoubleTapPlusHoldLeftCtrlLeftWinToTalkAndLeftWinLeftAltToRewrite()
     {
         var settings = new HotkeySettings();
 
@@ -17,8 +17,8 @@ public class HotkeySettingsTests
         Assert.True(settings.IsTriggerReady);
         Assert.Equal([0xA2, 0x5B], settings.TriggerVks);
         Assert.Equal(["Left Ctrl", "Left Win"], settings.TriggerChips);
-        Assert.Equal([0xA2, 0xA0], settings.RewriteKeys);
-        Assert.Equal(["Left Ctrl", "Left Shift"], settings.RewriteChips);
+        Assert.Equal([0x5B, 0xA4], settings.RewriteKeys);
+        Assert.Equal(["Left Win", "Left Alt"], settings.RewriteChips);
     }
 
     [Fact]
@@ -173,13 +173,13 @@ public class HotkeySettingsTests
     }
 
     [Fact]
-    public void Rewrite_IsOnByDefaultWithLeftCtrlAndLeftShift()
+    public void Rewrite_IsOnByDefaultWithLeftWinAndLeftAlt()
     {
         var settings = new HotkeySettings();
 
         Assert.True(settings.RewriteEnabled);
-        Assert.Equal([0xA2, 0xA0], settings.RewriteKeys);
-        Assert.Equal(["Left Ctrl", "Left Shift"], settings.RewriteChips);
+        Assert.Equal([0x5B, 0xA4], settings.RewriteKeys);
+        Assert.Equal(["Left Win", "Left Alt"], settings.RewriteChips);
     }
 
     [Fact]

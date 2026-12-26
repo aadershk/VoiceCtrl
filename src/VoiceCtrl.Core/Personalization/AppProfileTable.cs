@@ -181,34 +181,23 @@ public sealed class AppProfileTable
     }
 
     /// <summary>
-    /// Seeded with two entries that restate what the built-in tables already do for those apps, so
-    /// writing the file changes nothing on its own and the schema is visible without documentation.
+    /// Seeded with the notes only: no app is set differently until the user sets one on the Style
+    /// screen (4.1 · 45). 4.0 seeded a Slack and a VS Code entry that only restated their kinds;
+    /// files that have them keep them.
     /// </summary>
     public const string SeedContents = """
         {
           "_comment": [
-            "Per-app dictation overrides, keyed by process name (with or without .exe).",
-            "Every field is optional. Omit one to keep VoiceCtrl's built-in behaviour for it.",
-            "tone:         free text, or \"none\" to suppress the built-in tone hint",
-            "formatting:   \"structured\" (Markdown lists), \"prose\" (chat lines), \"paragraphs\", or \"none\"",
+            "Apps set differently on the Style screen, keyed by process name (with or without .exe).",
+            "Every field is optional. Omit one to keep what the app's kind of app gives it.",
             "app:          the app's name as the Hub shows it",
-            "cleanup:      \"verbatim\" (word for word), \"light\", \"standard\" or \"aggressive\"",
+            "style:        \"formal\", \"casual\", \"veryCasual\" or \"excited\"",
+            "cleanup:      \"verbatim\" (As said), \"light\", \"standard\" (Clean) or \"aggressive\" (Polished)",
+            "formatting:   \"structured\" (AI prompt), \"prose\" (Chat), \"paragraphs\" (Document) or \"none\" (Plain)",
             "emailLayout:  true to lay the text out as an email, false never to (email apps are on by default)",
-            "instructions: anything else to tell the model when dictating into this app",
-            "The two entries below match the built-in defaults. Edit or delete them freely."
-          ],
-
-          "slack": {
-            "app": "Slack",
-            "tone": "casual, conversational tone; contractions are fine",
-            "formatting": "prose"
-          },
-
-          "code": {
-            "app": "Visual Studio Code",
-            "tone": "likely a code comment or commit message; preserve technical terms and casing exactly as spoken",
-            "formatting": "structured"
-          }
+            "instructions: How I write here: anything else to tell the model when dictating into this app",
+            "tone:         free text, or \"none\" to suppress the built-in tone hint"
+          ]
         }
         """;
 }

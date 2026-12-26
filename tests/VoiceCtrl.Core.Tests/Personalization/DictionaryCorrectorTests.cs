@@ -185,4 +185,97 @@ public class DictionaryCorrectorTests
     {
         Assert.Equal("a pelican", DictionaryCorrector.Apply("a pelican", ["Pelagic"]));
     }
+
+    /// <summary>A stand-in for the built-in English word list (4.1 · 35).</summary>
+    private static readonly HashSet<string> Ordinary = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "free", "later", "weekend", "turns", "borrowed", "notes", "voice", "control", "stats", "models",
+        "pull", "request", "both", "announced", "available", "seat", "kilometers", "the", "for", "leaves",
+        "from", "gate", "team", "network", "planning", "profit", "hi", "thanks", "sending", "report",
+    };
+
+    private static bool IsOrdinary(string word) => Ordinary.Contains(word);
+
+    [Theory]
+    [InlineData("if you are free later we could cook", "LaTeX")]
+    [InlineData("an apartment for the weekend", "conda")]
+    [InlineData("the weather turns bad", "Transavia")]
+    [InlineData("I borrowed notes from a classmate", "parallel trends")]
+    [InlineData("we compared the profit", "Prophet")]
+    public void OrdinaryWords_NeverBecomeATermThatOnlyLooksOrSoundsAlike(string text, string term)
+    {
+        // Each of these was a real false correction on the 4.1 accuracy bench.
+        Assert.Equal(text, DictionaryCorrector.Apply(text, [term], IsOrdinary));
+    }
+
+    [Theory]
+    [InlineData("pull request merged", "Playwright")]
+    [InlineData("easyJet both announced cuts", "Budapest")]
+    public void OrdinaryWords_SaidTogether_DoNotMergeIntoATermThatOnlySoundsAlike(string text, string term)
+    {
+        Assert.Equal(text, DictionaryCorrector.Apply(text, [term], IsOrdinary));
+    }
+
+    [Theory]
+    [InlineData("Hi Priya, thanks for sending the report.")]
+    [InlineData("hi pria thanks for sending the report")]
+    [InlineData("hi bria thanks for sending the report")]
+    public void AName_NextToAnOrdinaryWord_NeverMergesIntoATermThatOnlySoundsAlike(string text)
+    {
+        // 4.1 · 64: a Gmail window's "Berichtenbox" took "Priya, thanks" (PRTNKS against PRXTNPKS).
+        Assert.Equal(text, DictionaryCorrector.Apply(text, ["Berichtenbox"], IsOrdinary));
+    }
+
+    [Fact]
+    public void AWordInCapitals_NeverBecomesATermThatOnlySoundsAlike()
+    {
+        // 4.1 · 64: a screen's "Etsy" took a spoken drugstore name the recogniser wrote as "ETOS".
+        Assert.Equal("pick it up from the ETOS near the station", DictionaryCorrector.Apply("pick it up from the ETOS near the station", ["Etsy"], IsOrdinary));
+    }
+
+    [Theory]
+    [InlineData("VoiceCtrl", "I use voice control daily", "I use VoiceCtrl daily")]
+    [InlineData("statsmodels", "fit it in stats models first", "fit it in statsmodels first")]
+    public void OrdinaryWords_ThatAreATermsOwnPieces_StillMergeIntoIt(string term, string text, string expected)
+    {
+        Assert.Equal(expected, DictionaryCorrector.Apply(text, [term], IsOrdinary));
+    }
+
+    [Fact]
+    public void OrdinaryWords_StillFixASeveralWordTermSpelledDifferently()
+    {
+        Assert.Equal(
+            "cost per available seat kilometres",
+            DictionaryCorrector.Apply("cost per available seat kilometers", ["available seat kilometres"], IsOrdinary));
+    }
+
+    [Fact]
+    public void OrdinaryWords_StillGetTheirCaseFixed()
+    {
+        Assert.Equal("forecast with Prophet", DictionaryCorrector.Apply("forecast with prophet", ["Prophet"], IsOrdinary));
+    }
+
+    [Fact]
+    public void WithoutAWordList_OnlyTheShortCommonList_Guards()
+    {
+        // The word list is optional; without it a real word is not protected (4.0's behaviour).
+        Assert.Equal("if you are free LaTeX", DictionaryCorrector.Apply("if you are free later", ["LaTeX"]));
+    }
+
+    [Theory]
+    [InlineData("TAP Air Portugal", "operated by TAP Air Portugal leaves from gate D7")]
+    [InlineData("network planning", "to your network planning team")]
+    public void ATermAlreadyWrittenRight_NeverSwallowsItsNeighbour(string term, string text)
+    {
+        Assert.Equal(text, DictionaryCorrector.Apply(text, [term], IsOrdinary));
+        Assert.Equal(text, DictionaryCorrector.Apply(text, [term]));
+    }
+
+    [Fact]
+    public void ASpellingMatch_BeatsALongerTermThatOnlySoundsAlike()
+    {
+        // Budapest is longer and was tried first, and "BibText" sounds close to it; but it is one
+        // letter from BibTeX.
+        Assert.Equal("cite it in BibTeX", DictionaryCorrector.Apply("cite it in BibText", ["Budapest", "BibTeX"]));
+    }
 }

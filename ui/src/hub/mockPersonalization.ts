@@ -4,25 +4,22 @@
  * sample data; the rules are a small copy of Core's PersonalizationLibrary, enough to reach every
  * state on the board. Core's own tests hold the real rules.
  */
-import type {
-  ApiKeyState,
-  DictionaryEditError,
-  DictionarySuggestion,
-  DictionaryEntry,
-  ExportResult,
-  ImportResult,
-  Snippet,
-  SnippetEditError,
-  SuggestionSettingsView,
-} from "../bridge/contracts.g";
+import type { DictionaryEditError, DictionaryEntry, ExportResult, ImportResult, Snippet, SnippetEditError } from "../bridge/contracts.g";
 import type { MockHost } from "../bridge/mock";
 
 export const SAMPLE_WORDS: readonly DictionaryEntry[] = [
-  { word: "Bluepeak", alsoHeardAs: ["blue peak"] },
-  { word: "WebView2", alsoHeardAs: ["web view two"] },
-  { word: "Aadersh", alsoHeardAs: [] },
-  { word: "Keizersgracht", alsoHeardAs: ["kaiser gracht"] },
-  { word: "NOI", alsoHeardAs: ["noy"] },
+  { word: "Bluepeak", alsoHeardAs: ["blue peak"], learned: null },
+  { word: "WebView2", alsoHeardAs: ["web view two"], learned: null },
+  { word: "Aadersh", alsoHeardAs: [], learned: null },
+  { word: "Keizersgracht", alsoHeardAs: ["kaiser gracht"], learned: null },
+  { word: "NOI", alsoHeardAs: ["noy"], learned: null },
+];
+
+/** Two Learned words (4.1 · 22) on top of the sample: one fixed by hand, one from spell-check. */
+export const LEARNED_WORDS: readonly DictionaryEntry[] = [
+  { word: "Vedarth", alsoHeardAs: ["Vedart"], learned: "fix" },
+  { word: "Schiphol", alsoHeardAs: [], learned: "spellCheck" },
+  ...SAMPLE_WORDS,
 ];
 
 export const SAMPLE_SNIPPETS: readonly Snippet[] = [
@@ -32,23 +29,11 @@ export const SAMPLE_SNIPPETS: readonly Snippet[] = [
   { trigger: "out of office", expansion: "Thanks for your message. I am out until Monday and will reply when I am back." },
 ];
 
-/** The approved board's suggestions. */
-export const SAMPLE_SUGGESTIONS: readonly DictionarySuggestion[] = [
-  { word: "Maya Ortiz", count: 6 },
-  { word: "Lisbon Ops", count: 4 },
-  { word: "Glide", count: 3 },
-];
-
 export interface PersonalizationScenario {
   words?: readonly DictionaryEntry[];
   snippets?: readonly Snippet[];
   /** What Import answers: ok (the board's "12 words, 3 already there"), failed, or cancel. */
   importAs?: "ok" | "failed" | "cancel";
-  /** "Suggest Dictionary words": on (the default, with the board's three), off, or on with none found. */
-  suggestions?: "on" | "off" | "none";
-  /** Mode is Offline: no suggestions are made. */
-  offline?: boolean;
-  typeSafeKey?: ApiKeyState;
 }
 
 /** Reads a scenario from the page URL, e.g. `hub.html?words=empty&import=failed`. */
@@ -56,14 +41,10 @@ export function personalizationFromQuery(search: string): PersonalizationScenari
   const q = new URLSearchParams(search);
   const scenario: PersonalizationScenario = {};
   if (q.get("words") === "empty") scenario.words = [];
+  if (q.get("words") === "learned") scenario.words = LEARNED_WORDS;
   if (q.get("snippets") === "empty") scenario.snippets = [];
   const importAs = q.get("import");
   if (importAs === "ok" || importAs === "failed" || importAs === "cancel") scenario.importAs = importAs;
-  const suggestions = q.get("sugg");
-  if (suggestions === "on" || suggestions === "off" || suggestions === "none") scenario.suggestions = suggestions;
-  if (q.get("mode") === "offline") scenario.offline = true;
-  const tsKey = q.get("tskey");
-  if (tsKey === "none" || tsKey === "saved" || tsKey === "works" || tsKey === "rejected") scenario.typeSafeKey = tsKey;
   return scenario;
 }
 
@@ -98,7 +79,10 @@ export function installPersonalizationMock(host: MockHost, scenario: Personaliza
     else if (phrases(alsoHeardAs).length > 5) error = "heardAsTooMany";
     else if (words.some((e, i) => i !== at && same(e.word, trimmed))) error = "alreadyThere";
     if (error === "none") {
-      const entry = { word: trimmed, alsoHeardAs: phrases(alsoHeardAs) };
+      // Like Core: an edit keeps a Learned word's mark; a word added by hand has none.
+      const kept = words[at];
+      const learned = kept && same(kept.word, trimmed) ? kept.learned : null;
+      const entry = { word: trimmed, alsoHeardAs: phrases(alsoHeardAs), learned };
       words = at < 0 ? [entry, ...words] : words.map((e, i) => (i === at ? entry : e));
     }
     return { error, entries: words };
@@ -115,7 +99,7 @@ export function installPersonalizationMock(host: MockHost, scenario: Personaliza
   host.handle("dictionary.import", () => {
     const result = importResult(12);
     if (result.outcome === "imported") {
-      words = [...words, ...["Maya Ortiz", "Lisbon Ops", "Glide"].map((word) => ({ word, alsoHeardAs: [] }))];
+      words = [...words, ...["Maya Ortiz", "Lisbon Ops", "Glide"].map((word) => ({ word, alsoHeardAs: [], learned: null }))];
     }
     return result;
   });
@@ -151,50 +135,4 @@ export function installPersonalizationMock(host: MockHost, scenario: Personaliza
     return { ...result, alreadyThere: result.outcome === "imported" ? 0 : result.alreadyThere };
   });
   host.handle("snippets.export", () => exportResult(snippets.length));
-
-  // ---- Dictionary Suggestions and the Word suggestions rows
-  let suggestions: DictionarySuggestion[] = scenario.suggestions === "none" ? [] : [...SAMPLE_SUGGESTIONS];
-  const keyState = scenario.typeSafeKey ?? "none";
-  let settings: SuggestionSettingsView = {
-    on: scenario.suggestions !== "off",
-    keyState,
-    keyMask: keyState === "none" ? null : "ts_l ···· 9c2e",
-  };
-  const saveSettings = (patch: Partial<SuggestionSettingsView>) => {
-    settings = { ...settings, ...patch };
-    host.emit("settings.suggestions", { suggestions: settings });
-  };
-
-  host.handle("dictionary.suggestions", () => ({
-    on: settings.on,
-    offline: scenario.offline ?? false,
-    items: settings.on && !scenario.offline ? suggestions.filter((s) => !words.some((e) => same(e.word, s.word))) : [],
-  }));
-  host.handle("dictionary.addSuggestion", ({ word }) => {
-    suggestions = suggestions.filter((s) => !same(s.word, word));
-    if (words.some((e) => same(e.word, word))) return { error: "alreadyThere", entries: words };
-    words = [{ word, alsoHeardAs: [] }, ...words];
-    return { error: "none", entries: words };
-  });
-  host.handle("dictionary.ignoreSuggestion", ({ word }) => {
-    suggestions = suggestions.filter((s) => !same(s.word, word));
-    return null;
-  });
-  host.handle("settings.getSuggestions", () => settings);
-  host.handle("settings.setSuggestWords", ({ on }) => {
-    saveSettings({ on });
-    return null;
-  });
-  host.handle("settings.saveTypeSafeKey", async ({ key }) => {
-    // Long enough for "Checking the key" to be seen and tested.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const text = key.trim();
-    if (text.length < 20) return { check: "didNotWork" };
-    saveSettings({ keyState: "works", keyMask: `${text.slice(0, 4)} ···· ${text.slice(-4)}` });
-    return { check: "works" };
-  });
-  host.handle("settings.removeTypeSafeKey", () => {
-    saveSettings({ keyState: "none", keyMask: null });
-    return null;
-  });
 }

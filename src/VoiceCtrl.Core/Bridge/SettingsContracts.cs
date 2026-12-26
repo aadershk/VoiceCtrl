@@ -33,12 +33,26 @@ public sealed record DictationSettingsView(
     bool MuteOtherAudio,
     IReadOnlyList<string>? RewriteKey,
     string? TriggerKeyConflict = null,
-    string? RewriteKeyConflict = null)
+    string? RewriteKeyConflict = null,
+    bool SpokenSymbols = true,
+    bool PasteWhereIStarted = false,
+    bool LearnWords = true,
+    bool NamesFromScreen = true)
 {
-    public static DictationSettingsView From(DictationSection section, bool pasteAgainTaken, bool multipleInputLanguages = false)
+    /// <summary>The Saved rewrites, in the user's order (4.1 · 19).</summary>
+    public IReadOnlyList<SavedRewriteView> SavedRewrites { get; init; } = [];
+
+    /// <param name="savedRewriteKeysTaken">The places of the Saved rewrites whose key Windows refused.</param>
+    public static DictationSettingsView From(
+        DictationSection section, bool pasteAgainTaken, bool multipleInputLanguages = false, IReadOnlyCollection<int>? savedRewriteKeysTaken = null)
     {
         HotkeySettings hotkeys = section.Hotkeys;
         IReadOnlyList<string>? trigger = hotkeys.IsTriggerReady ? hotkeys.TriggerChips : null;
+        IReadOnlyList<SavedRewriteView> savedRewrites = [.. section.SavedRewritesInUse.Select((rewrite, i) => new SavedRewriteView(
+            rewrite.Name,
+            rewrite.Instruction,
+            rewrite.Key is { } key ? SavedRewriteKey.From(key) : null,
+            rewrite.Key is not null && savedRewriteKeysTaken?.Contains(i) == true))];
         return new DictationSettingsView(
             section.MicrophoneId,
             section.MicrophoneName,
@@ -50,7 +64,14 @@ public sealed record DictationSettingsView(
             section.MuteOtherAudio,
             hotkeys.RewriteEnabled ? hotkeys.RewriteChips : null,
             hotkeys.IsTriggerReady ? HotkeyConflicts.For(hotkeys.TriggerVks, multipleInputLanguages) : null,
-            hotkeys.RewriteEnabled ? HotkeyConflicts.For(hotkeys.RewriteKeys, multipleInputLanguages) : null);
+            hotkeys.RewriteEnabled ? HotkeyConflicts.For(hotkeys.RewriteKeys, multipleInputLanguages) : null,
+            section.SpokenSymbols,
+            section.PasteWhereIStarted,
+            section.LearnWords,
+            section.NamesFromScreen)
+        {
+            SavedRewrites = savedRewrites,
+        };
     }
 }
 
@@ -68,6 +89,22 @@ public sealed record SetMicrophone(string? Id);
 
 [BridgeCommand("settings.setPressEnter")]
 public sealed record SetPressEnter(bool On);
+
+/// <summary>Spoken symbols on or off (ticket 31).</summary>
+[BridgeCommand("settings.setSpokenSymbols")]
+public sealed record SetSpokenSymbols(bool On);
+
+/// <summary>Learn new words on or off (4.1 · 22).</summary>
+[BridgeCommand("settings.setLearnWords")]
+public sealed record SetLearnWords(bool On);
+
+/// <summary>Names from screen on or off (4.1 · 21).</summary>
+[BridgeCommand("settings.setNamesFromScreen")]
+public sealed record SetNamesFromScreen(bool On);
+
+/// <summary>Paste where I started on or off (ticket 08).</summary>
+[BridgeCommand("settings.setPasteWhereIStarted")]
+public sealed record SetPasteWhereIStarted(bool On);
 
 [BridgeCommand("settings.setMuteOtherAudio")]
 public sealed record SetMuteOtherAudio(bool On);
@@ -131,9 +168,10 @@ public sealed record TranscriptionSettingsChanged(TranscriptionSettingsView Tran
 public sealed record SetMode(TranscriptionModePreference Mode);
 
 /// <summary><paramref name="Level"/> is verbatim, light, standard or aggressive: the names
-/// settings.json stores ("Word for word" and "Thorough" are labels).</summary>
+/// settings.json stores (As said, Light, Clean and Polished are labels). <paramref name="Download"/>:
+/// the person agreed to download the cleanup model this level needs (4.1 · 44).</summary>
 [BridgeCommand("settings.setDefaultCleanup")]
-public sealed record SetDefaultCleanup(string Level);
+public sealed record SetDefaultCleanup(string Level, bool Download = false);
 
 /// <summary>Chooses the Online provider; each keeps its own key.</summary>
 [BridgeCommand("settings.setProvider")]
@@ -156,6 +194,19 @@ public sealed record OtherProviderSaved(SetupKeyCheck? Check);
 [BridgeCommand("settings.setOtherProvider", Result = typeof(OtherProviderSaved))]
 public sealed record SetOtherProvider(string BaseUrl, string Model, string TextModel);
 
+/// <summary>The newer models the chosen provider lists for its key, for the Model row's list (4.1 · 83).</summary>
+[BridgeCommand("settings.newerModels", Result = typeof(NewerModels))]
+public sealed record ListNewerModels;
+
+public sealed record NewerModels(IReadOnlyList<Online.ModelOption> Models);
+
+/// <summary>Picks the chosen provider's model. A model VoiceCtrl doesn't know is checked first and
+/// saved only when it works; the answer says what the check found (null when none ran).</summary>
+[BridgeCommand("settings.pickModel", Result = typeof(ModelPicked))]
+public sealed record PickModel(string Model);
+
+public sealed record ModelPicked(Online.ModelCheck? Check);
+
 /// <summary>Installs a language pack (replacing the installed one), or None to go back to English
 /// only. Answers at once; progress arrives as <c>settings.transcription</c>.</summary>
 [BridgeCommand("settings.pickOfflinePack")]
@@ -165,15 +216,28 @@ public sealed record PickOfflinePack(OfflinePack Pack);
 [BridgeCommand("settings.cancelOfflinePack")]
 public sealed record CancelOfflinePack;
 
+/// <summary>The speech model offer's button (4.1 · 35), and Try again for its download: fetches 4.1's
+/// model for the installed pack, which replaces 4.0's when it is complete. 4.0's keeps working until then.</summary>
+[BridgeCommand("settings.acceptSpeechModelOffer")]
+public sealed record AcceptSpeechModelOffer;
+
+/// <summary>The speech model offer's Not now: hidden until VoiceCtrl next starts.</summary>
+[BridgeCommand("settings.dismissSpeechModelOffer")]
+public sealed record DismissSpeechModelOffer;
+
+/// <summary>Not now on How polished's suggestion to use Online on a PC too slow for Offline cleanup:
+/// it isn't shown again (4.1 · 82).</summary>
+[BridgeCommand("settings.dismissOnlineSuggestion")]
+public sealed record DismissOnlineSuggestion;
+
 /// <summary>Smart cleanup on or off (ticket 37). Turning it on with no model on disk starts the
-/// download of the chosen one.</summary>
+/// download.</summary>
 [BridgeCommand("settings.setSmartCleanup")]
 public sealed record SetSmartCleanup(bool On);
 
-/// <summary>Picks which language model Smart cleanup uses, downloading it if needed; the one
-/// that runs now keeps running until the new one is complete.</summary>
-[BridgeCommand("settings.pickSmartCleanup")]
-public sealed record PickSmartCleanup(SmartCleanupTier Tier);
+/// <summary>Try again on a stopped Smart cleanup download: resumes it from what is on disk.</summary>
+[BridgeCommand("settings.retrySmartCleanup")]
+public sealed record RetrySmartCleanup;
 
 /// <summary>Cancel on the Smart cleanup download: discards what it fetched.</summary>
 [BridgeCommand("settings.cancelSmartCleanup")]
@@ -183,24 +247,3 @@ public sealed record CancelSmartCleanup;
 [BridgeCommand("settings.removeSmartCleanup")]
 public sealed record RemoveSmartCleanup;
 
-// The Word suggestions group (slice 24): Suggest Dictionary words and the TypeSafe key. The rules
-// are in DictionarySuggestions; these are the wire shapes.
-
-[BridgeCommand("settings.getSuggestions", Result = typeof(SuggestionSettingsView))]
-public sealed record GetSuggestionSettings;
-
-/// <summary>The group changed: the switch, or the TypeSafe key or what is known of it.</summary>
-[BridgeEvent("settings.suggestions")]
-public sealed record SuggestionSettingsChanged(SuggestionSettingsView Suggestions);
-
-/// <summary>"Suggest Dictionary words", from Settings or the Dictionary screen's Turn on.</summary>
-[BridgeCommand("settings.setSuggestWords")]
-public sealed record SetSuggestWords(bool On);
-
-/// <summary>Checks the key with TypeSafe and saves it unless TypeSafe refused it (Offline Mode
-/// saves it unchecked). Answers Works, DidNotWork (nothing saved) or NotChecked (saved anyway).</summary>
-[BridgeCommand("settings.saveTypeSafeKey", Result = typeof(KeyCheckResult))]
-public sealed record SaveTypeSafeKey(string Key);
-
-[BridgeCommand("settings.removeTypeSafeKey")]
-public sealed record RemoveTypeSafeKey;

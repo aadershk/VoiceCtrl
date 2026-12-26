@@ -217,6 +217,86 @@ public class SmartCleanupGuardTests
             "send the signed contract to the lawyer today and then file the invoice tomorrow actually friday",
             "Send the contract to the lawyer today and then file the invoice Friday."));
 
+    // ---- 4.1 · 62: right answers the owner's test lost to the guard (the 4B's real outputs)
+
+    [Theory]
+    [InlineData("standard")]
+    [InlineData("aggressive")]
+    public void AListThatOpensWithTheSpeakersOwnHereIs_IsNoPreamble(string level) =>
+        Assert.True(Accepts(
+            "Here is the agenda for Monday: one budget review, two hiring plans, three the office book.",
+            "Here is the agenda for Monday:  \n1. Budget review  \n2. Hiring plans  \n3. The office book",
+            level));
+
+    [Fact]
+    public void AListItemMayLetGoOfAnArticle() =>
+        Assert.True(Accepts(
+            "The next steps are first update the pricing page, second send the contract to Legal and third book a demo with the Salesforce.",
+            "The next steps are:  \n1. Update the pricing page  \n2. Send the contract to Legal  \n3. Book a demo with Salesforce"));
+
+    [Fact]
+    public void AnAcronymTheRecogniserCutShort_MayBeCompleted() =>
+        Assert.True(Accepts(
+            "We use Python, SQ and Power BI to build the dashboard and the API now responds in under 200 million.",
+            "We use Python, SQL, and Power BI to build the dashboard. The API now responds in under 200 million."));
+
+    [Fact]
+    public void ALeadInTurnedHeading_StillLosesAVerb() =>
+        Assert.False(Accepts(
+            "The next steps are first update the pricing page, second send the contract to legal and third book a demo with the Salesforce team.",
+            "Next steps\n\nFirst, update the pricing page.  \nSecond, send the contract to legal.  \nThird, book a demo with the Salesforce team."));
+
+    [Theory]
+    [InlineData("the call is at 3 PM on Friday", "The call is at 3 p.m. on Friday.")]
+    [InlineData("the call is at 3 p.m. on Friday", "The call is at 3 PM on Friday.")]
+    [InlineData("we start at 9 a.m. sharp", "We start at 9 AM sharp.")]
+    public void PmAndPDotMDot_AreOneWord(string raw, string output) =>
+        Assert.True(Accepts(raw, output));
+
+    [Fact]
+    public void TwoWordsSaidAsOne_MayBeWrittenAsOne() =>
+        Assert.True(Accepts("we rewrote the front end in type script last week", "We rewrote the front end in TypeScript last week."));
+
+    /// <summary>Polished keeps every name and number said; one written with punctuation, kept exactly, is kept.</summary>
+    [Theory]
+    [InlineData("Yeah sounds good, I'll be there in like five minutes.", "Yeah, sounds good, I'll be there in like five minutes.")]
+    [InlineData("So basically, I'm not sure the build is ready.", "I'm not sure the build is ready.")]
+    [InlineData("Yeah sounds good, I’ll be there in five minutes.", "Yeah, sounds good, I’ll be there in five minutes.")]
+    [InlineData("so the call moved to 3:30 on Friday", "The call moved to 3:30 on Friday.")]
+    [InlineData("so the budget is $1,500 this month", "The budget is $1,500 this month.")]
+    [InlineData("so the budget is $1,500 this month", "The budget is $1500 this month.")]
+    [InlineData("so I spoke with Jean-Luc about it", "I spoke with Jean-Luc about it.")]
+    public void Aggressive_KeepsANameOrNumberWrittenWithPunctuation(string raw, string output) =>
+        Assert.True(Accepts(raw, output, "aggressive"));
+
+    /// <summary>Inventions and lost content planted beside each rule 62 loosened: every one is still caught.</summary>
+    [Theory]
+    // Preamble: the speaker's own "Here is" never lets the model's own opening in.
+    [InlineData("send the report to sarah", "Here is the cleaned text: Send the report to Sarah.", "standard")]
+    [InlineData("send the report to sarah", "Sure! Send the report to Sarah.", "aggressive")]
+    [InlineData("here is the agenda one budget two hiring", "Here is the cleaned text:\n1. Budget\n2. Hiring", "standard")]
+    // Articles: one goes, a content word does not, and three in prose are too many.
+    [InlineData("send the contract to legal today", "Send contract to legal.", "standard")]
+    [InlineData("we do not need the new laptop", "We need the new laptop.", "standard")]
+    [InlineData("send the contract to the team and the board after the call", "Send contract to team and board after call.", "standard")]
+    [InlineData("send the contract to the team", "Send contract to team.", "verbatim")]
+    // Acronyms: completed only at the end, in capitals, by a letter or two.
+    [InlineData("the AI team ships today", "The API team ships today.", "standard")]
+    [InlineData("we use sq for the dashboard", "We use SQL for the dashboard.", "standard")]
+    [InlineData("we use SQ for the dashboard", "We use SQLite for the dashboard.", "standard")]
+    [InlineData("we use SQ for the dashboard", "We use SQL for the dashboard.", "verbatim")]
+    [InlineData("we use SQL for the dashboard", "We use SQL and AWS for the dashboard.", "standard")]
+    // Joined words: only the words said, glued.
+    [InlineData("we rewrote it in type script", "We rewrote it in JavaScript.", "standard")]
+    [InlineData("the call is at 3 PM", "The call is at 3 PM sharp.", "standard")]
+    // Polished's names and numbers: a changed or lost one is still caught.
+    [InlineData("so the call moved to 3:30 on Friday", "The call moved to 4:30 on Friday.", "aggressive")]
+    [InlineData("so the budget is $1,500 this month", "The budget is $15 this month.", "aggressive")]
+    [InlineData("so I spoke with Jean-Luc about it and Priya agreed", "I spoke with Jean about it and Priya agreed.", "aggressive")]
+    [InlineData("so I spoke with Jean-Luc about it and Priya agreed", "I spoke with Jean-Luc about it and she agreed.", "aggressive")]
+    public void PlantedInventionsAndLosses_AreStillRejected(string raw, string output, string level) =>
+        Assert.False(Accepts(raw, output, level));
+
     [Fact]
     public void ARejection_SaysWhy()
     {

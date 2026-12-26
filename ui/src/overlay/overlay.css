@@ -184,11 +184,20 @@ body,
 .ov-writing [data-layer="transcribing"] { width: 162px; }
 .ov-writing-words { display: none; font-weight: 500; color: var(--ov-ink-2); }
 .ov-writing .ov-writing-words { display: inline; }
+/* A Saved rewrite's name in the same place (4.1 · 19). overlay.ts measures it and widens the layer
+   to fit; a name wider than NAME_MAX_WIDTH in layout.ts ends in an ellipsis. */
+.ov-named .ov-writing-words {
+  display: inline-block;
+  flex-shrink: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 [data-layer="noSpeech"] { width: 112px; padding: 0 12px; gap: 6px; }
 [data-layer="noSpeech"] .vc-icon { color: var(--ov-ink-2); }
 [data-layer="failed"] { width: max-content; min-width: 196px; padding: 0 4px 0 12px; gap: 6px; }
 [data-layer="notice"] { width: max-content; padding: 0 12px; }
-/* "Still transcribing", "Still writing" and "Taking longer than usual" end in Cancel, which sits where the X does. */
+/* "Still transcribing", "Still writing" and "Ready for <app>" end in Cancel, which sits where the X does. */
 [data-layer="notice"].ov-has-action { padding: 0 4px 0 12px; }
 /* The Finish tick sits against the X: the layer's 8 px gap less 4. */
 .ov-finish { margin-right: -4px; }

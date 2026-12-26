@@ -13,6 +13,12 @@ internal sealed class GenerateContentRequest
     [JsonPropertyName("contents")]
     public required List<RequestContent> Contents { get; init; }
 
+    /// <summary>Standing rules for the whole call (a Saved rewrite's, 4.1 · 19); left out when null,
+    /// so every other request is sent exactly as before.</summary>
+    [JsonPropertyName("system_instruction")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SystemInstruction? SystemInstruction { get; init; }
+
     // Unlike the snake_case request fields above, generationConfig and its nested fields are
     // genuinely camelCase in Google's current REST reference, verified live, not a typo.
     [JsonPropertyName("generationConfig")]
@@ -23,12 +29,27 @@ internal sealed class GenerationConfig
 {
     [JsonPropertyName("thinkingConfig")]
     public ThinkingConfig? ThinkingConfig { get; init; }
+
+    /// <summary>"application/json" for an answer in <see cref="ResponseSchema"/>'s shape; left out otherwise.</summary>
+    [JsonPropertyName("responseMimeType")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResponseMimeType { get; init; }
+
+    [JsonPropertyName("responseSchema")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public System.Text.Json.Nodes.JsonObject? ResponseSchema { get; init; }
 }
 
 internal sealed class ThinkingConfig
 {
     [JsonPropertyName("thinkingLevel")]
     public required string ThinkingLevel { get; init; }
+}
+
+internal sealed class SystemInstruction
+{
+    [JsonPropertyName("parts")]
+    public required List<RequestPart> Parts { get; init; }
 }
 
 internal sealed class RequestContent
@@ -89,6 +110,15 @@ internal sealed class GenerateContentResponse
 
     [JsonPropertyName("promptFeedback")]
     public PromptFeedback? PromptFeedback { get; init; }
+
+    /// <summary>The first candidate's answer: every text part joined, thoughts left out, or null when
+    /// there is none. Gemini splits one answer into parts at random places, even mid-word (4.1 · 42).</summary>
+    public string? AnswerText()
+    {
+        List<string> texts = Candidates?.FirstOrDefault()?.Content?.Parts?
+            .Where(p => p.Thought != true && p.Text is not null).Select(p => p.Text!).ToList() ?? [];
+        return texts.Count == 0 ? null : string.Concat(texts);
+    }
 }
 
 internal sealed class ResponseCandidate
@@ -110,6 +140,10 @@ internal sealed class ResponsePart
 {
     [JsonPropertyName("text")]
     public string? Text { get; init; }
+
+    /// <summary>A thought summary, sent only when asked for; never part of the answer.</summary>
+    [JsonPropertyName("thought")]
+    public bool? Thought { get; init; }
 }
 
 internal sealed class PromptFeedback

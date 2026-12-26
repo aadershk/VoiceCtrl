@@ -85,7 +85,8 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
 
 export interface RadioCardOption<T extends string> extends Option<T> {
   description: ReactNode;
-  icon: IconName;
+  /** Left out in a compact list. */
+  icon?: IconName;
   badge?: string;
 }
 
@@ -94,13 +95,15 @@ export interface RadioCardsProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   label: string;
+  /** Tighter cards with no tiles, for a list of four (Setup's How polished, 4.1 · 43). */
+  compact?: boolean;
 }
 
 /** Radio cards (Setup, §8): selected gets a 2 px `--ink` ring and a dot that grows on the spring. */
-export function RadioCards<T extends string>({ options, value, onChange, label }: RadioCardsProps<T>) {
+export function RadioCards<T extends string>({ options, value, onChange, label, compact = false }: RadioCardsProps<T>) {
   const roving = useRovingRadio(options.map((o) => o.value), value, onChange);
   return (
-    <div className="vc-radio-group" role="radiogroup" aria-label={label} onKeyDown={roving.onKeyDown}>
+    <div className={compact ? "vc-radio-group vc-radio-group-compact" : "vc-radio-group"} role="radiogroup" aria-label={label} onKeyDown={roving.onKeyDown}>
       {options.map((option, index) => (
         <button
           key={option.value}
@@ -114,9 +117,11 @@ export function RadioCards<T extends string>({ options, value, onChange, label }
           tabIndex={roving.tabIndexFor(index)}
           onClick={() => onChange(option.value)}
         >
-          <span className="vc-radio-card-tile">
-            <Icon name={option.icon} />
-          </span>
+          {option.icon && (
+            <span className="vc-radio-card-tile">
+              <Icon name={option.icon} />
+            </span>
+          )}
           <span className="vc-radio-card-text">
             <span className="vc-radio-card-title">
               {option.label}

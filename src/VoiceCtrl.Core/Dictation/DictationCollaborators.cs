@@ -52,6 +52,26 @@ public interface IDictationTimer
     IDisposable Schedule(TimeSpan delay, Action callback);
 }
 
+/// <summary>Learned words (4.1 · 22): the box a Dictation was just pasted into is watched for a
+/// spelling fix by hand.</summary>
+public interface IPasteEdits
+{
+    /// <summary>The Dictation's text just landed in the focused box.</summary>
+    void Watch(string pasted);
+
+    /// <summary>A new Dictation is starting: the last watch ends now.</summary>
+    void Stop();
+}
+
+/// <summary>Names from screen (4.1 · 21): the window a Dictation starts in is read for names that
+/// spell this one Dictation.</summary>
+public interface IScreenNames
+{
+    /// <summary>A Dictation is starting: drops the last one's names and reads the window in front,
+    /// with the switch on. Ends when the read has, names found or not.</summary>
+    Task ReadAsync();
+}
+
 /// <summary>Everything <see cref="DictationController"/> talks to. A settable bag rather than an
 /// eleven-parameter constructor, so a test names only what it cares about.</summary>
 public sealed class DictationCollaborators
@@ -83,6 +103,20 @@ public sealed class DictationCollaborators
 
     public required IForegroundApp ForegroundApp { get; init; }
 
+    /// <summary>Records where each Dictation began (Paste where I started, ticket 08). Null keeps the
+    /// paste wherever the cursor is when the text is ready, whatever the switch says.</summary>
+    public IPasteTargets? PasteTargets { get; init; }
+
+    /// <summary>Learned words: told when a Dictation lands and when the next one starts. Null
+    /// learns nothing.</summary>
+    public IPasteEdits? PasteEdits { get; init; }
+
+    /// <summary>Names from screen: read at each Dictation's start. Null reads nothing.</summary>
+    public IScreenNames? ScreenNames { get; init; }
+
+    /// <summary>The Paste where I started switch, read at each Dictation's start.</summary>
+    public Func<bool> PasteWhereIStarted { get; init; } = () => false;
+
     public required ISoundCues SoundCues { get; init; }
 
     public required IAudioDucker Ducker { get; init; }
@@ -99,6 +133,22 @@ public sealed class DictationCollaborators
     /// <summary>The text Smart cleanup replaced in the Dictation that just finished, or null when it
     /// left the text alone. Taken once per Dictation, right after the transcription.</summary>
     public Func<string?> TakeOriginal { get; init; } = () => null;
+
+    /// <summary>True once when the Dictation just pasted was the first to get the lighter cleanup
+    /// on this PC, so the pill explains it (4.1 · 17).</summary>
+    public Func<bool> TakeLighterCleanupNotice { get; init; } = () => false;
+
+    /// <summary>The pill's line when memory changed the Dictation just pasted (4.1 · 66): nearly
+    /// full, or so short the model was left out. Taken once per paste; null when there's none.</summary>
+    public Func<OverlayNotice?> TakeMemoryNotice { get; init; } = () => null;
+
+    /// <summary>After a Dictation that couldn't go Online was pasted, the providers for "OpenAI
+    /// costs more · Use it?" (4.1 · 83). Taken once; null when there's no
+    /// question to ask.</summary>
+    public Func<PricierAsk?> TakePricierAsk { get; init; } = () => null;
+
+    /// <summary>The answer to that question: "Yes" or "No". Kept in settings.</summary>
+    public Action<bool> AnswerPricier { get; init; } = _ => { };
 
     /// <summary>True when the current Mode needs a Gemini key and none is set. Read at each stop,
     /// so a key added in Settings takes effect on the next Dictation.</summary>

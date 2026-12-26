@@ -34,7 +34,7 @@ describe("Quick Find index", () => {
 
   it.each([
     ["dark mode", "Theme"],
-    ["word for word", "Default cleanup"],
+    ["word for word", "How polished"],
     ["autostart", "Start VoiceCtrl with Windows"],
     ["updates", "Automatic updates"],
     ["version", "Automatic updates"],
@@ -44,16 +44,30 @@ describe("Quick Find index", () => {
   });
 
   it("ranks label hits above alias hits, and starts above middles", () => {
-    // "Mode" and "Move an app" start with "mo"; in "Smart cleanup model" and "Offline models" a later
-    // word does; Smart cleanup has it only in its alias "local model" and Theme only in "dark mode".
+    // "Mode", "Model" and "Move an app" start with "mo"; in "Offline models" a later word does; How
+    // polished has it only in its alias "local model" and Theme only in "dark mode".
     expect(searchQuickFind("mo").map((e) => e.label)).toEqual([
       "Mode",
+      "Model",
       "Move an app to another kind",
-      "Smart cleanup model",
       "Offline models",
-      "Smart cleanup",
+      "How polished",
       "Theme",
     ]);
+  });
+
+  it("finds How polished by the words of the switch and the model row it replaced (4.1 · 44)", () => {
+    for (const query of ["smart cleanup", "cleanup model", "word for word", "thorough"]) {
+      expect(searchQuickFind(query)[0]?.row, query).toBe("default-cleanup");
+    }
+  });
+
+  it("finds every row tucked into More settings by its name", () => {
+    const tucked = settingsRows.filter((row) => row.more);
+    expect(tucked).toHaveLength(12);
+    for (const row of tucked) {
+      expect(searchQuickFind(row.label)[0]?.row, row.label).toBe(row.id);
+    }
   });
 
   it("collapses spaces in the query", () => {

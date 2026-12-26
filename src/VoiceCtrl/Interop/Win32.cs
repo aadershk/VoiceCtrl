@@ -20,6 +20,11 @@ internal static class Win32
     public const int WM_GETMINMAXINFO = 0x0024;
     public const int WM_MOVE = 0x0003;
     public const int WM_MOVING = 0x0216;
+    public const int WM_SETTINGCHANGE = 0x001A;
+    public const int WM_DISPLAYCHANGE = 0x007E;
+
+    /// <summary>WM_SETTINGCHANGE's wParam when the work area changed (the taskbar moved or resized).</summary>
+    public const int SPI_SETWORKAREA = 0x002F;
 
     public const int HTCLIENT = 1;
     public const int HTCAPTION = 2;

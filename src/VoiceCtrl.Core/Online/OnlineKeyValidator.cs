@@ -31,7 +31,7 @@ public static class OnlineKeyValidator
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>"Seven, three, nine", 2 s, synthesised with Windows' own voice.</summary>
-    private static readonly Lazy<byte[]> ProbeClip = new(() =>
+    internal static readonly Lazy<byte[]> ProbeClip = new(() =>
     {
         using Stream stream = typeof(OnlineKeyValidator).Assembly.GetManifestResourceStream("VoiceCtrl.Online.probe-digits.wav")
             ?? throw new InvalidOperationException("The probe clip is missing from the build.");
@@ -51,7 +51,10 @@ public static class OnlineKeyValidator
         HttpClient client = httpClient ?? new HttpClient();
         try
         {
-            KeyValidation result = await AskAsync(client, endpoint, key, [ChatMessage.User("Reply with the word OK.")], endpoint.AudioModel, cancellationToken)
+            // OpenAI's docs don't promise its audio model answers a request with no audio (older ones
+            // refused), so its text model is asked. Other's own model is asked, since the audio probe follows.
+            string model = endpoint.Provider == OnlineProvider.OpenAi ? endpoint.TextModel : endpoint.AudioModel;
+            KeyValidation result = await AskAsync(client, endpoint, key, [ChatMessage.User("Reply with the word OK.")], model, cancellationToken)
                 .ConfigureAwait(false) switch
             {
                 null => KeyValidation.Valid,

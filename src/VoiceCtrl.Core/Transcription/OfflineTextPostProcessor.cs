@@ -16,27 +16,14 @@ namespace VoiceCtrl.Core.Transcription;
 /// </summary>
 public static partial class OfflineTextPostProcessor
 {
-    private static readonly Dictionary<string, string> SpokenPunctuation = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["comma"] = ",",
-        ["period"] = ".",
-        ["full stop"] = ".",
-        ["question mark"] = "?",
-        ["exclamation mark"] = "!",
-        ["exclamation point"] = "!",
-        ["colon"] = ":",
-        ["semicolon"] = ";",
-        ["semi colon"] = ";",
-    };
-
-    /// <param name="applySpokenPunctuation">
-    /// Turns spoken "comma"/"period"/"question mark" into the characters themselves. Off by
-    /// default and gated by SPOKEN_PUNCTUATION because the words are ordinary English: "the comma
-    /// is missing" must not become "the , is missing". Line breaks are handled separately and
-    /// unconditionally, since "new paragraph" is far more likely to be a command than a phrase,
-    /// and the guards on those two patterns cover the cases where it is not.
-    /// </param>
-    public static string Clean(string rawText, bool applySpokenPunctuation = false)
+    /// <summary>
+    /// The rules every Offline transcript gets. Spoken symbols ("slash", "comma") are not touched here:
+    /// <see cref="SpokenSymbolRules"/> turns them into characters later, after Smart cleanup has had a
+    /// chance to judge the sentence (ticket 31). Line breaks are handled here, unconditionally, since
+    /// "new paragraph" is far more likely to be a command than a phrase, and the guards on those
+    /// patterns cover the cases where it is not.
+    /// </summary>
+    public static string Clean(string rawText)
     {
         string text = rawText.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
 
@@ -47,12 +34,6 @@ public static partial class OfflineTextPostProcessor
         // Collapsed early so every pattern below can assume single spaces, which is what lets the
         // break-command guards use a fixed-width lookbehind instead of an unbounded one.
         text = HorizontalWhitespacePattern().Replace(text, " ");
-
-        if (applySpokenPunctuation)
-        {
-            text = SpokenPunctuationPattern().Replace(
-                text, match => SpokenPunctuation.TryGetValue(match.Value, out string? symbol) ? symbol : match.Value);
-        }
 
         text = NewParagraphPattern().Replace(text, "\n\n");
         text = SkipALinePattern().Replace(text, "\n\n");
@@ -74,7 +55,9 @@ public static partial class OfflineTextPostProcessor
             text += ".";
         }
 
-        return text;
+        // "at 2:30 p.m." keeps the abbreviation's full stop before its question mark.
+        return QuestionPattern().Replace(text, match =>
+            match.Groups["question"].Value + (EndsInDottedAbbreviation().IsMatch(match.Groups["question"].Value) ? ".?" : "?"));
     }
 
     /// <summary>
@@ -110,17 +93,14 @@ public static partial class OfflineTextPostProcessor
         RegexOptions.IgnoreCase)]
     private static partial Regex FillerInsidePhrasePattern();
 
-    [GeneratedRegex(@"\b(\w+)(\s+\1\b)+", RegexOptions.IgnoreCase)]
+    /// <summary>"the the" is a stammer; "dash dash" and "dot dot dot" are Spoken symbols.</summary>
+    [GeneratedRegex(@"\b(?!(?:dash|dot)\b)(\w+)(\s+\1\b)+", RegexOptions.IgnoreCase)]
     private static partial Regex RepeatedWordPattern();
 
     /// <summary>Spaces and tabs only. A blanket \s+ would flatten the line breaks inserted below
     /// back into single spaces.</summary>
     [GeneratedRegex(@"[^\S\n]+")]
     private static partial Regex HorizontalWhitespacePattern();
-
-    [GeneratedRegex(@"\b(?:comma|period|full stop|question mark|exclamation mark|exclamation point|colon|semicolon|semi colon)\b",
-        RegexOptions.IgnoreCase)]
-    private static partial Regex SpokenPunctuationPattern();
 
     // The lookbehind rejects "a new paragraph", "the new line", "my new paragraph" and friends,
     // where the words describe something rather than ask for a break. The lookahead rejects the
@@ -172,4 +152,41 @@ public static partial class OfflineTextPostProcessor
 
     [GeneratedRegex(@"[.!?]$")]
     private static partial Regex EndsWithPunctuationPattern();
+
+    private const string QuestionSubject =
+        @"(?:i|you|we|they|he|she|it|there|this|that|these|those|any(?:one|body|thing)|some(?:one|body|thing)|every(?:one|body|thing))\b";
+
+    private const string QuestionDeterminer = @"(?:the|a|an|my|your|our|his|her|their|its|any|some|all)\b";
+
+    private const string QuestionAuxiliary =
+        @"(?:can|could|would|will|should|shall|is|are|am|was|were|does|did|has|may|might|" +
+        @"can't|couldn't|wouldn't|won't|shouldn't|isn't|aren't|wasn't|weren't|doesn't|didn't|hasn't)";
+
+    /// <summary>
+    /// A sentence that opens like a question and ends in a full stop: the speech model sometimes hears
+    /// a flat voice as a statement ("Can we move it to 3 o'clock."), and the owner wants a clear
+    /// question to read as one (4.1 · 40). Only an auxiliary verb followed by its subject counts, after
+    /// an optional short lead-in ("Hey Sam, could you"), or a question word with one. "Do" and "Have"
+    /// take only a pronoun, so "Do the dishes." and "Don't forget." stay orders; "What a day.", "How
+    /// nice." and "What is important is" have no subject after the verb; "Should you need anything,
+    /// call me." is a condition. A subject straight after the question word ("When you have a minute,
+    /// call me.", "How I did it is a secret.") makes a clause, not a question. The question runs on
+    /// through a full stop inside "p.m.", "2.5" or "main.py", after a title ("Mr. Nguyen") and after
+    /// "a.m." or "etc." when the sentence goes on in lower case: the 4.1 · 60 test got "Could you call
+    /// Mr? New Year's Thursday at 2:30 p.m." from a question that stopped at "Mr.".
+    /// </summary>
+    [GeneratedRegex(
+        @"(?<=^|[.!?] )(?<question>(?:[\w']+(?: [\w']+){0,2}, )?" +
+        @"(?!(?:should|were)\b[^.!?\n]*, )" +
+        @"(?:" + QuestionAuxiliary + " (?:" + QuestionSubject + "|" + QuestionDeterminer + ")" +
+        @"|(?:do|have|don't|haven't) " + QuestionSubject +
+        @"|(?:what|where|when|why|how|who|which)(?: (?!" + QuestionSubject + @")[\w']+)? (?:" + QuestionAuxiliary + "|do|have|don't|haven't) (?:" + QuestionSubject + "|" + QuestionDeterminer + ")" +
+        @"|(?:how|what) about\b)" +
+        @"(?:[^.!?\n]|\.(?=\w)|(?<=\b(?:Mr|Mrs|Ms|Dr|Prof|St))\.(?= )|(?<=\b(?:[ap]\.m|etc|vs|i\.e|e\.g))\.(?= (?-i:[\p{Ll}\d])))*)\.(?= |$)",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex QuestionPattern();
+
+    /// <summary>"p.m", "U.S" or "etc": the full stop after it is the abbreviation's own.</summary>
+    [GeneratedRegex(@"(?:\b(?:\p{L}\.)+\p{L}|\betc)$", RegexOptions.IgnoreCase)]
+    private static partial Regex EndsInDottedAbbreviation();
 }

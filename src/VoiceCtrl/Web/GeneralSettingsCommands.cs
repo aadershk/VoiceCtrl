@@ -58,6 +58,7 @@ internal sealed class GeneralSettingsCommands : IDisposable
         _settings.PrivacyChanged += OnSectionChanged;
         _settings.AppChanged += OnSectionChanged;
         _updates.Changed += Push;
+        _settings.SaveFailed += OnSaveFailed;
     }
 
     public GeneralSettingsView View()
@@ -69,8 +70,7 @@ internal sealed class GeneralSettingsCommands : IDisposable
             s.Overlay.AlwaysShow,
             s.Privacy.KeepDictations,
             s.App.StartWithWindows,
-            _updates.View(),
-            s.Privacy.EngineRecord);
+            _updates.View());
     }
 
     public void Register(BridgeDispatcher dispatcher)
@@ -113,15 +113,6 @@ internal sealed class GeneralSettingsCommands : IDisposable
         {
             RequireDefined(args.Keep, "Unknown Keep Dictations choice.");
             _settings.Update(s => s with { Privacy = s.Privacy with { KeepDictations = args.Keep } });
-            return Task.CompletedTask;
-        });
-
-        // Off deletes the record at once. DictationHost also clears it on any Privacy change, so a
-        // settings file edited by hand ends the same way.
-        dispatcher.Handle<SetEngineRecord>(args =>
-        {
-            _settings.Update(s => s with { Privacy = s.Privacy with { EngineRecord = args.On } });
-            _dictation.EngineRecorder.ClearIfOff();
             return Task.CompletedTask;
         });
 
@@ -218,7 +209,6 @@ internal sealed class GeneralSettingsCommands : IDisposable
             Settings: _settings.Current,
             Online: _dictation.Online.EndpointFor(_dictation.Online.Chosen),
             SavedProviderKeys: OnlinePresets.FallbackOrder.Where(p => _secrets.KeyFor(p).Length > 0).ToList(),
-            TypeSafeKeySaved: _secrets.TypeSafeApiKey.Length > 0,
             PasteAgainTaken: _pasteAgain.IsTaken,
             DictionaryTerms: _dictation.Personalization.Dictionary.Count,
             Snippets: _dictation.Personalization.Snippets.Snippets.Count,
@@ -254,6 +244,10 @@ internal sealed class GeneralSettingsCommands : IDisposable
 
     private void OnSectionChanged<TSection>(TSection section) => Push();
 
+    // Every Settings row saves through the store, so one event covers them all. A change made
+    // while the Hub is closed (an Overlay drag) is only logged.
+    private void OnSaveFailed() => _ui.Post(_ => _hub?.Post(new SettingsSaveFailed()), null);
+
     // Settings and update progress change on other threads. One post is queued at a time and reads
     // the view as it is when it runs, so a burst can't land out of order.
     private void Push()
@@ -286,5 +280,6 @@ internal sealed class GeneralSettingsCommands : IDisposable
         _settings.PrivacyChanged -= OnSectionChanged;
         _settings.AppChanged -= OnSectionChanged;
         _updates.Changed -= Push;
+        _settings.SaveFailed -= OnSaveFailed;
     }
 }

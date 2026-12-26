@@ -35,8 +35,8 @@ public sealed class MicrophoneCatalog : IMicrophonePresence, IMMNotificationClie
     public event Action? Changed;
 
     /// <summary>
-    /// The default is the communications device, as v3 recorded from: the one Windows switches to
-    /// when a headset is plugged in. A fresh enumerator per read, because reads run on the thread
+    /// The default is <see cref="CaptureDevices.DefaultRole"/>'s device, the one a Dictation records
+    /// from. A fresh enumerator per read, because reads run on the thread
     /// pool and the registered one belongs to the UI thread's apartment. Null when Core Audio can't
     /// be read at all.
     /// </summary>
@@ -55,9 +55,9 @@ public sealed class MicrophoneCatalog : IMicrophonePresence, IMMNotificationClie
             }
 
             MicrophoneDevice? fallback = null;
-            if (devices.Count > 0 && enumerator.HasDefaultAudioEndpoint(DataFlow.Capture, Role.Communications))
+            if (devices.Count > 0 && enumerator.HasDefaultAudioEndpoint(DataFlow.Capture, CaptureDevices.DefaultRole))
             {
-                using MMDevice defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+                using MMDevice defaultDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, CaptureDevices.DefaultRole);
                 fallback = devices.FirstOrDefault(device => device.Id == defaultDevice.ID);
             }
 
@@ -104,7 +104,7 @@ public sealed class MicrophoneCatalog : IMicrophonePresence, IMMNotificationClie
 
     void IMMNotificationClient.OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
     {
-        if (flow == DataFlow.Capture && role == Role.Communications)
+        if (flow == DataFlow.Capture && role == CaptureDevices.DefaultRole)
         {
             ScheduleRefresh();
         }

@@ -4,7 +4,12 @@ namespace VoiceCtrl.Core.Personalization;
 /// One Dictionary word, plus what a recogniser tends to hear instead ("blue peak" for
 /// "Bluepeak"). <see cref="AlsoHeardAs"/> is empty for a word that only needs its spelling.
 /// </summary>
-public sealed record DictionaryEntry(string Word, IReadOnlyList<string> AlsoHeardAs);
+public sealed record DictionaryEntry(string Word, IReadOnlyList<string> AlsoHeardAs)
+{
+    /// <summary>Set only for the Hub's list, from <see cref="LearnedWords"/>: why VoiceCtrl added
+    /// the word on its own. Null for the user's own words. The file never holds it.</summary>
+    public LearnedSource? Learned { get; init; }
+}
 
 /// <summary>
 /// The speaker's own vocabulary: names, product names, acronyms and jargon that general-purpose

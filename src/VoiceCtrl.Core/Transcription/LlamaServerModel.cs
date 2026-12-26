@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoiceCtrl.Core.Interop;
@@ -22,15 +24,20 @@ internal sealed record ModelTimings(int CachedTokens, int PromptTokens, double P
 /// text; killing the process is the unload. It listens only on loopback, on a port the system picks,
 /// and a job object ends it with VoiceCtrl.
 /// </summary>
-internal sealed class LlamaServerModel : ISmartCleanupModel
+internal sealed partial class LlamaServerModel : ISmartCleanupModel
 {
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
 
-    /// <summary>A prime is saved only when its slot had next to nothing cached, so the rules were read
-    /// from scratch. Switching to another kind of app re-reads only that app's notes (about 370 tokens)
-    /// and keeps the saved rules, which still restore as the shared start of every prompt.</summary>
+    /// <summary>A prime is saved whenever it read this much afresh: the first time, after the user's
+    /// notes changed the rules, and after a switch to another kind of app, whose notes (about 400
+    /// tokens) took 7–8.5 s to read again after every start on the Better model when only the first
+    /// app's rules were kept (4.1 · 41). The saved rules then follow the app last dictated into.</summary>
     private const int ColdCacheTokens = 64;
     private const int SlotCount = 2;
+
+    /// <summary>How many kinds of app keep their cleanup rules on disk, the ones used last: about
+    /// 250 MB each on the Better model, so up to 1 GB (owner, 4.1 · 65).</summary>
+    internal const int KeptPerAppCopies = 4;
 
     private readonly string _serverExe;
     private readonly string _modelPath;
@@ -40,9 +47,74 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly HttpClient _http = new();
 
+    /// <summary>The server answers only requests carrying this key, made up for each run. Without it any
+    /// program on this PC, or a web page that finds the port, could read or swap the rules and text in
+    /// its slots. It goes to the server in its environment, never on the command line.</summary>
+    private readonly string _apiKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+
+    /// <summary>The rules each slot was last given, by file name; null when none. Read and written
+    /// under that slot's gate.</summary>
+    private readonly string?[] _holding = new string?[SlotCount];
+
+    private readonly SemaphoreSlim[] _slotGates = [new(1, 1), new(1, 1)];
+
     private Process? _process;
     private ChildProcessJob? _job;
     private Uri? _baseAddress;
+
+    /// <summary>Speech steps running now; while any is, the server is paused.</summary>
+    private int _speechSteps;
+
+    /// <summary>Whether the server is paused now. Read and written under <see cref="_pauseGate"/>.</summary>
+    private Process? _paused;
+
+    private readonly object _pauseGate = new();
+
+    public void SpeechFirst(bool on)
+    {
+        Interlocked.Add(ref _speechSteps, on ? 1 : -1);
+        Pause(_process);
+    }
+
+    /// <summary>On a 4-core laptop the server's start, or a prime landing on the release, took the
+    /// cores the speech model needed and tripled its time (4.1 · 68). Below normal priority wasn't
+    /// enough: a first read after a start then made speech slower still, so the server is paused
+    /// outright for the half second the speech step takes. Requests sent meanwhile wait for it.</summary>
+    private void Pause(Process? process)
+    {
+        lock (_pauseGate)
+        {
+            bool pause = Volatile.Read(ref _speechSteps) > 0 && process is not null;
+            if (pause == (_paused is not null && _paused == process))
+            {
+                return;
+            }
+
+            try
+            {
+                if (pause)
+                {
+                    if (!process!.HasExited && NativeMethods.NtSuspendProcess(process.Handle) == 0)
+                    {
+                        _paused = process;
+                    }
+                }
+                else if (_paused is { } paused)
+                {
+                    _paused = null;
+                    if (!paused.HasExited)
+                    {
+                        NativeMethods.NtResumeProcess(paused.Handle);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Stopped or stopping: a killed process needs no resume.
+                _paused = null;
+            }
+        }
+    }
 
     /// <param name="extraArguments">Appended to the server's command line: the speed settings the
     /// bench found best, or a GPU layer count.</param>
@@ -56,6 +128,7 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
         _threads = threads;
         _extraArguments = extraArguments ?? [];
         _slotFolder = slotFolder;
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
     }
 
     /// <summary>Starts the server if it is not running and waits until it has loaded the model.
@@ -110,11 +183,31 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
             ["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false },
         };
 
-        if (request.KeepInSlot is { } slot)
+        if (request.Rules is not { } rules)
         {
-            body["id_slot"] = slot;
+            return await SendAsync(baseAddress, request, body, cancellationToken).ConfigureAwait(false);
         }
 
+        // One kept-rules request at a time per slot, from putting its rules back to saving them: the
+        // server runs slot actions and requests in the order they come, so a rewrite arriving while a
+        // Dictation's prime used the same slot pushed the mending rules out from under it (4.1 · 40).
+        string file = FileFor(rules, request);
+        body["id_slot"] = rules.Slot;
+        await _slotGates[rules.Slot].WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await HoldAsync(baseAddress, rules, file, cancellationToken).ConfigureAwait(false);
+            return await SendAsync(baseAddress, request, body, cancellationToken, file).ConfigureAwait(false);
+        }
+        finally
+        {
+            _slotGates[rules.Slot].Release();
+        }
+    }
+
+    private async Task<string?> SendAsync(
+        Uri baseAddress, ModelRequest request, JsonObject body, CancellationToken cancellationToken, string? keptFile = null)
+    {
         using HttpResponseMessage response = await _http
             .PostAsJsonAsync(new Uri(baseAddress, "v1/chat/completions"), body, cancellationToken)
             .ConfigureAwait(false);
@@ -122,71 +215,21 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
 
         JsonNode? json = await response.Content.ReadFromJsonAsync<JsonNode>(cancellationToken).ConfigureAwait(false);
         ModelTimings? measured = ReportTimings(json?["timings"]);
-        if (request.KeepInSlot is { } kept && measured is { CachedTokens: < ColdCacheTokens, PromptTokens: >= ColdCacheTokens })
+        if (measured is not null)
         {
-            await SlotActionAsync(baseAddress, kept, "save", cancellationToken).ConfigureAwait(false);
+            request.Timed?.Invoke(measured);
+        }
+
+        if (request is { Keep: true, Rules: { } kept } && keptFile is not null && measured is { PromptTokens: >= ColdCacheTokens } &&
+            await SlotActionAsync(baseAddress, kept.Slot, keptFile, "save", cancellationToken).ConfigureAwait(false) && kept.PerApp)
+        {
+            foreach (string stale in Copies(kept).OrderByDescending(File.GetLastWriteTimeUtc).Skip(KeptPerAppCopies))
+            {
+                TryDelete(stale);
+            }
         }
 
         return json?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
-    }
-
-    private static string SlotFile(int slot) => $"slot{slot}.bin";
-
-    /// <summary>
-    /// Saves or restores one slot's processed prompt (llama-server's slot files): 0.4 s to save and
-    /// 0.2 s to restore what took 36 s to read (Better model, Ryzen 7 4800HS, 2026-10-21). Best-effort:
-    /// a file the server can't use (another server version, a damaged write) is deleted, and the next
-    /// prime reads the rules afresh and saves them again.
-    /// </summary>
-    private async Task<bool> SlotActionAsync(Uri baseAddress, int slot, string action, CancellationToken cancellationToken)
-    {
-        if (_slotFolder is null)
-        {
-            return false;
-        }
-
-        string file = Path.Combine(_slotFolder, SlotFile(slot));
-        try
-        {
-            if (action == "restore" && !File.Exists(file))
-            {
-                return false;
-            }
-
-            using HttpResponseMessage response = await _http
-                .PostAsJsonAsync(new Uri(baseAddress, $"slots/{slot}?action={action}"), new JsonObject { ["filename"] = SlotFile(slot) }, cancellationToken)
-                .ConfigureAwait(false);
-            if (response.IsSuccessStatusCode)
-            {
-                SimpleFileLogger.LogInfo($"Smart cleanup: {(action == "save" ? "saved" : "restored")} the rules in slot {slot}.");
-                return true;
-            }
-
-            SimpleFileLogger.LogInfo($"Smart cleanup: could not {action} slot {slot} ({(int)response.StatusCode}); it is read afresh.");
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
-        {
-            SimpleFileLogger.LogInfo($"Smart cleanup: could not {action} slot {slot} ({ex.GetType().Name}); it is read afresh.");
-        }
-
-        if (action == "restore")
-        {
-            TryDelete(file);
-        }
-
-        return false;
-    }
-
-    private static void TryDelete(string file)
-    {
-        try
-        {
-            File.Delete(file);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Overwritten by the next save instead.
-        }
     }
 
     /// <summary>Raised with the server's own count of each answer's work: tokens read (and how many
@@ -240,6 +283,7 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
             CreateNoWindow = true,
             WorkingDirectory = Path.GetDirectoryName(_serverExe)!,
         };
+        start.Environment["LLAMA_API_KEY"] = _apiKey;
 
         // Loopback only, no web page, and a context just big enough for the rules plus a long
         // Dictation: a larger context only costs memory. Two slots of 4096 tokens, so the cleanup
@@ -248,14 +292,41 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
         // Writing is memory-bound, so extra threads add nothing there; reading the prompt is compute-bound
         // and runs on every logical core with flash attention: 57 to 77 tokens/s on the Better model
         // (llama-bench, Ryzen 7 4800HS, ticket 40).
+        // Cleanup mostly copies its input back, so n-gram speculation guesses the copied stretches from
+        // the prompt and checks them in one batch: the same text, long cleanups about 15% faster on the
+        // Better model (4.1 · 11). Shorter n-grams and a Qwen3-0.6B draft model were slower on a CPU.
+        // Gemma (Standard) keeps most layers only for a sliding window of recent tokens, so a restored
+        // slot lacked the start of its rules and every start re-read them all: 30–39 s on 4 cores. A
+        // full-size cache makes the saved rules usable for about 75 MB more; Qwen has no window
+        // (4.1 · 41).
+        // Memory (4.1 · 66), measured with the same answers and speed. No prompt cache in memory: every
+        // rules state it kept is already saved on disk per app and put back from there, and it grew the
+        // server to 7 GB over a day of apps. The Better model's weights are read in rather than mapped
+        // from the file: the CPU works from its own repacked copy, and the mapped file kept a second,
+        // unused 1.7 GB of them in the server (5.6 GB in all, now 3.9). Standard stays mapped: read in,
+        // its per-layer tables, mostly left on disk, took 0.7 GB more (2.8 GB, 3.5 read in).
+        // Gemma 4's MTP drafter, when its file is next to the model (4.1 · 88): writing ~1.3–1.7× faster
+        // on a CPU, and n-gram speculation keeps drafting copied stretches alongside it. It is server-
+        // wide, so Clean and Polished get it too.
+        string drafter = Path.Combine(Path.GetDirectoryName(_modelPath)!, SmartCleanupPacks.DrafterFile);
+        string[] speculation = File.Exists(drafter)
+            ? ["--spec-type", "ngram-mod,draft-mtp", "--spec-draft-model", drafter]
+            : ["--spec-type", "ngram-mod"];
         foreach (string argument in new[]
                  {
                      "--model", _modelPath, "--host", "127.0.0.1", "--port", port.ToString(), "--threads", _threads.ToString(),
                      "--threads-batch", Math.Max(_threads, Environment.ProcessorCount).ToString(), "--flash-attn", "on",
-                     "--ctx-size", "8192", "--parallel", "2", "--no-webui", "--no-warmup",
-                 })
+                     "--ctx-size", "8192", "--parallel", "2", "--no-webui", "--no-warmup", "--swa-full",
+                     "--cache-ram", "0",
+                 }.Concat(speculation))
         {
             start.ArgumentList.Add(argument);
+        }
+
+        if (Path.GetFileName(Path.GetDirectoryName(_modelPath)) == SmartCleanupPacks.Better.Directory)
+        {
+            start.ArgumentList.Add("--load-mode");
+            start.ArgumentList.Add("none");
         }
 
         foreach (string argument in _extraArguments)
@@ -274,15 +345,19 @@ internal sealed class LlamaServerModel : ISmartCleanupModel
         _job ??= new ChildProcessJob();
         _process = Process.Start(start) ?? throw new InvalidOperationException("llama-server did not start.");
         _job.Add(_process);
+        Pause(_process);
         _baseAddress = new Uri($"http://127.0.0.1:{port}/");
 
         await WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
         SimpleFileLogger.LogInfo("Smart cleanup model ready.");
 
-        // The rules a previous run primed, back in their slots before the next prime asks for them.
-        for (int slot = 0; slot < SlotCount; slot++)
+        // The rules a previous run primed, back in their slots before the next prime asks for them: of
+        // the cleanup rules, the app's used last. A rewrite or an email puts its own back when it comes.
+        foreach (KeptRules rules in new[] { KeptRules.Cleanup, KeptRules.Mend })
         {
-            await SlotActionAsync(_baseAddress, slot, "restore", cancellationToken).ConfigureAwait(false);
+            string? name = rules.PerApp ? NewestCopy(rules) : rules.File;
+            bool restored = name is not null && await SlotActionAsync(_baseAddress, rules.Slot, name, "restore", cancellationToken).ConfigureAwait(false);
+            _holding[rules.Slot] = restored ? name : null;
         }
     }
 

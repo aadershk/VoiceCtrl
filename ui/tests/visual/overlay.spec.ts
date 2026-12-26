@@ -33,7 +33,7 @@ const states: Record<string, string> = {
   "nothing-to-rewrite": "state=notice&notice=nothingToRewrite",
   "rewrite-needs-model": "state=notice&notice=rewriteNeedsLanguageModel",
   "rewrite-failed": "state=notice&notice=rewriteFailed",
-  "email-not-written": "state=notice&notice=emailNotWritten",
+  "email-not-written": "state=notice&notice=emailNotWritten&key=Ctrl%2BShift%2BV",
   // Pill actions and notices (VED-75): Finish beside the X, a press while Transcribing, and the
   // clearer failures.
   "paste-failed-key": "state=notice&notice=pasteFailed&key=Ctrl%2BShift%2BV",
@@ -42,11 +42,27 @@ const states: Record<string, string> = {
   "no-words-heard": "state=notice&notice=noWordsHeard",
   "mic-stopped": "state=notice&notice=micStopped",
   "still-transcribing": "state=notice&notice=stillTranscribing",
-  "taking-longer": "state=notice&notice=takingLonger",
+  // Paste where I started (ticket 08): the Waiting paste and its two endings.
+  "ready-for": "state=notice&notice=readyFor&app=Slack",
+  "start-box-gone": "state=notice&notice=startBoxGone",
+  "rewrite-kept": "state=notice&notice=rewriteKept&key=Ctrl%2BShift%2BV",
   // Cancel safety and the recording cap (VED-76): the Undo notice, and the two cap notices.
   "cancelled-undo": "state=notice&notice=cancelledUndo",
   "recording-limit-soon": "state=notice&notice=recordingLimitSoon",
   "recording-limit-reached": "state=notice&notice=recordingLimitReached",
+  // 4.1 · 17: once, the first time a long Dictation gets the lighter cleanup.
+  "lighter-cleanup": "state=notice&notice=lighterCleanup",
+  // 4.1 · 66: memory nearly full (the model still ran), and too short to run it at all.
+  "memory-nearly-full": "state=notice&notice=memoryNearlyFull",
+  "memory-critical": "state=notice&notice=memoryCritical",
+  // 4.1 · 43: once, to a 4.0 user who holds the old Rewrite keys.
+  "rewrite-key-moved": "state=notice&notice=rewriteKeyMoved&key=Left%20Win%20%2B%20Left%20Alt",
+  // 4.1 · 19: a Saved rewrite's key goes straight to Transcribing, named, then offers its changes.
+  "saved-rewrite": "state=transcribing&name=Polish",
+  "saved-rewrite-hover": "state=transcribing&hover=1&name=AI%20prompt",
+  "saved-rewrite-long-name": "state=transcribing&hover=1&name=Translate%20it%20into%20formal%20Dutch",
+  rewritten: "state=notice&notice=rewritten",
+  "right-rewritten": "state=notice&notice=rewritten&dock=right",
   "right-still-transcribing": "state=notice&notice=stillTranscribing&dock=right",
   // Always show: the grey handle (tinted for the desktop, which follows the Theme here) and the
   // Ready tile it turns into under the pointer.

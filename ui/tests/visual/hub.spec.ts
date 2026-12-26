@@ -38,4 +38,11 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("region", { name: "Updated to 4.1.0" })).toBeVisible();
     await expect(page).toHaveScreenshot(`hub-updated-${theme}.png`);
   });
+
+  // 4.1 · 79: a PC moved off Better is told so on the card.
+  test(`hub after an update that moved Smart cleanup, ${theme}`, async ({ page }) => {
+    await openHub(page, `theme=${theme}&updated=4.1.0&updateNote=moved`);
+    await expect(page.getByRole("region", { name: "Updated to 4.1.0" })).toBeVisible();
+    await expect(page.locator(".hub-updated")).toHaveScreenshot(`hub-updated-note-${theme}.png`);
+  });
 }

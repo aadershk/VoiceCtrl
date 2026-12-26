@@ -2,7 +2,7 @@
  * Every line the Dictionary and Snippets screens say (research 10 "Dictionary", "Snippets",
  * "States"), kept out of the components so each can be tested on its own.
  */
-import type { DictionaryEditError, ExportResult, ImportResult, SnippetEditError } from "../bridge/contracts.g";
+import type { DictionaryEditError, ExportResult, ImportResult, LearnedSource, SnippetEditError } from "../bridge/contracts.g";
 
 /** Matches Core's CustomDictionary.MaxTermLength, MaxTerms and MaxAlsoHeardAs. */
 const MAX_TERM = 64;
@@ -81,9 +81,16 @@ export function snippetError(error: SnippetEditError, trigger: string): { field:
 }
 
 /** The one row line under a Dictionary word. */
-export function wordMeta(alsoHeardAs: readonly string[]): string {
-  return alsoHeardAs.length > 0 ? `also heard as “${alsoHeardAs.join(", ")}”` : "spelled exactly like this";
+export function wordMeta(alsoHeardAs: readonly string[], learned: LearnedSource | null = null): string {
+  const heard = alsoHeardAs.length > 0 ? `also heard as “${alsoHeardAs.join(", ")}”` : "spelled exactly like this";
+  return learned ? `${heard} · ${LEARNED_HOW[learned]}` : heard;
 }
+
+/** Why a Learned word is in the Dictionary (4.1 · 22), after its "also heard as". */
+export const LEARNED_HOW: Record<LearnedSource, string> = {
+  fix: "learned when you fixed it",
+  spellCheck: "from your spell-check",
+};
 
 export const IMPORT_FAILED = "That file couldn't be imported. Choose a .csv file exported from VoiceCtrl.";
 export const EXPORT_FAILED = "That file couldn't be saved there. Try another folder.";

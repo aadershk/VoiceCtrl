@@ -4,9 +4,10 @@ import type { SetupListening } from "../bridge/contracts.g";
 import { Button, Icon, ProgressBar, RadioCards, Segmented, Spinner, Switch, TextField } from "../design/components";
 import type { RadioCardOption } from "../design/components";
 import { KEY_HINTS, KEY_PAGES, PROVIDERS } from "../hub/settings/providers";
-import { keyPrimary, skipNote } from "./flow";
-import type { SetupState } from "./flow";
-import { downloadLine, downloadPercent } from "./format";
+import { LEVELS, keyPrimary, levelWait, offlineBytes, skipNote } from "./flow";
+import type { CleanupLevel, SetupState } from "./flow";
+import { downloadLine, downloadPercent, megabytes } from "./format";
+import { gigabytes } from "../hub/settings/smartCleanup";
 import type { SetupActions } from "./Setup";
 import { HotkeyRows } from "./HotkeyRows";
 
@@ -15,21 +16,36 @@ interface StepProps {
   actions: SetupActions;
 }
 
-const listeningOptions = [
-  {
-    value: "online",
-    label: "Online",
-    badge: "Recommended",
-    icon: "cloud",
-    description: "Best accuracy, using the AI provider you pick: Gemini, NVIDIA, OpenAI or another. Needs an API key and an internet connection.",
-  },
-  {
-    value: "offline",
-    label: "Offline",
-    icon: "chip",
-    description: "Runs entirely on this PC, so nothing ever leaves it. A one-time 700 MB download.",
-  },
-] as const satisfies readonly RadioCardOption<SetupListening>[];
+/** Offline first and recommended (4.1 · 43), with the whole download it takes, Smart cleanup included.
+ *  On a PC too slow to tidy in about 4 s, Online is suggested instead; Offline stays picked (4.1 · 82). */
+function listeningOptions(state: SetupState): RadioCardOption<SetupListening>[] {
+  return [
+    {
+      value: "offline",
+      label: "Offline",
+      ...(!state.suggestOnline && { badge: "Recommended" }),
+      icon: "chip",
+      description: `Runs on this PC: no key, nothing leaves it, and it works without internet. Setup picks the models for this PC, a one-time download of about ${gigabytes(offlineBytes(state, "standard"))}.`,
+    },
+    {
+      value: "online",
+      label: "Online",
+      ...(state.suggestOnline && { badge: "Faster on this PC" }),
+      icon: "cloud",
+      description: "Uses the AI provider you pick. Needs an API key and internet. Gemini costs most people about $1 a month.",
+    },
+  ];
+}
+
+/** How polished, each level with its wait on this PC. Clean is this PC's pick (4.1 · 43). */
+function levelOptions(state: SetupState): RadioCardOption<CleanupLevel>[] {
+  return LEVELS.map((level) => ({
+    value: level.value,
+    label: level.label,
+    ...(level.value === "standard" && { badge: "Best for this PC" }),
+    description: `${level.does} · ${levelWait(level.value, state.cleanedSeconds).toLowerCase()}`,
+  }));
+}
 
 /** Step 1 · Choose how it listens. Radio cards plus Continue, so a mis-click never starts a download. */
 export function ModeStep({ state, actions }: StepProps) {
@@ -43,7 +59,7 @@ export function ModeStep({ state, actions }: StepProps) {
         <p className="setup-label" aria-hidden="true">How should it turn your speech into text?</p>
         <RadioCards
           label="How should it turn your speech into text?"
-          options={listeningOptions}
+          options={listeningOptions(state)}
           value={state.listening}
           onChange={actions.pick}
         />
@@ -72,7 +88,7 @@ export function KeyStep({ state, actions }: StepProps) {
     <>
       <header className="setup-head">
         <h1 className="vc-step-title" tabIndex={-1}>Choose your Online provider</h1>
-        <p className="setup-sub">Your audio and text go only to the provider you pick. Gemini and NVIDIA give a free API key.</p>
+        <p className="setup-sub">Your audio and text go only to this provider.</p>
       </header>
       <section className="vc-card setup-key-card" aria-label="Choose a provider and paste your key">
         <Segmented label="Online provider" options={PROVIDERS} value={state.provider} onChange={actions.pickProvider} />
@@ -83,6 +99,7 @@ export function KeyStep({ state, actions }: StepProps) {
             <span className="setup-num-text">
               <b>Get a key</b>
               <span>{page.steps}</span>
+              {page.credit && <span>{page.credit}</span>}
             </span>
             {state.aiStudioOpened ? (
               <Button variant="ghost" size="sm" icon="check" onClick={actions.openKeyPage}>
@@ -161,6 +178,13 @@ export function KeyStep({ state, actions }: StepProps) {
           </div>
         </div>
       </section>
+      {state.provider === "gemini" && (
+        <p className="setup-cap">
+          $5 lasts most people months. At $0 the key stops, so there's no surprise bill.
+          <br />
+          Free keys also work, with lower limits and less privacy.
+        </p>
+      )}
       <p className="setup-cap">No key yet? Skip for now and add it later in Settings.</p>
       <footer className="setup-foot">
         <Button variant="ghost" onClick={actions.back}>Back</Button>
@@ -181,9 +205,10 @@ export function ModelStep({ state, actions }: StepProps) {
   return (
     <>
       <header className="setup-head">
-        <h1 className="vc-step-title" tabIndex={-1}>Getting the offline model</h1>
-        <p className="setup-sub">A one-time download of about 700 MB. After this, VoiceCtrl works with no internet at all.</p>
+        <h1 className="vc-step-title" tabIndex={-1}>Getting the offline models</h1>
+        <p className="setup-sub">A one-time download of about {downloadSize(offlineBytes(state))}, then no internet needed.</p>
       </header>
+      <div className="setup-model-body">
       <section className="vc-card setup-model-card" aria-label="English speech model">
         <div className="setup-model-row">
           <span className="setup-tile" aria-hidden="true">
@@ -206,10 +231,16 @@ export function ModelStep({ state, actions }: StepProps) {
           </div>
         )}
       </section>
+      <div className="setup-choice">
+        <p className="setup-label" aria-hidden="true">How polished should your text be? The waits are estimates for this PC.</p>
+        <RadioCards compact label="How polished should your text be?" options={levelOptions(state)} value={state.level} onChange={actions.pickLevel} />
+      </div>
       <p className="setup-cap">
-        Smart cleanup, which tidies what you say, is a second download of about 2.3 GB. It starts in the background once you are set
-        up. Need other languages? You can add the multilingual model later in Settings.
+        {state.level === "verbatim"
+          ? "As said needs no Smart cleanup model, so only the speech model downloads."
+          : `Smart cleanup (${gigabytes(state.cleanupBytes)}) downloads in the background after Setup.`}
       </p>
+      </div>
       <footer className="setup-foot">
         <Button variant="ghost" onClick={actions.back}>Back</Button>
         <span className="setup-grow" />
@@ -218,6 +249,11 @@ export function ModelStep({ state, actions }: StepProps) {
       </footer>
     </>
   );
+}
+
+/** "632 MB" under a gigabyte (As said: the speech model alone), else "3.0 GB". */
+function downloadSize(bytes: number): string {
+  return bytes < 1024 ** 3 ? `${megabytes(bytes)} MB` : gigabytes(bytes);
 }
 
 /** Step 3 · You're all set: the two default holds (VED-70) and Start with Windows. */
@@ -229,7 +265,7 @@ export function ReadyStep({ state, actions, bridge }: StepProps & { bridge: Brid
         <h1 className="vc-step-title" tabIndex={-1}>You're all set</h1>
         <p className="setup-sub">Hold a key to talk in any app. Let go and it types.</p>
       </header>
-      <HotkeyRows bridge={bridge} hotkey={state.hotkey} />
+      <HotkeyRows bridge={bridge} />
       <div className="setup-rows">
         <div className="setup-row">
           <span className="setup-row-label">
@@ -244,7 +280,7 @@ export function ReadyStep({ state, actions, bridge }: StepProps & { bridge: Brid
             <div className="setup-row">
               <span className="setup-row-label">
                 <b>Also work without internet</b>
-                <span>Smart cleanup model, about 2.3 GB, downloaded in the background</span>
+                <span>Smart cleanup model, about {gigabytes(state.cleanupBytes)}, downloaded in the background</span>
               </span>
               <Switch label="Also work without internet" checked={state.smartCleanup} onChange={actions.setSmartCleanup} />
             </div>

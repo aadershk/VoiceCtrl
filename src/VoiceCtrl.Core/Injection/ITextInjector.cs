@@ -18,6 +18,14 @@ public enum InjectionResult
     /// caller keeps it and the tray's "Copy last transcription" can put it back.
     /// </summary>
     Failed,
+
+    /// <summary>
+    /// Ctrl+V was sent, but the box read back afterwards does not hold the text (gap B4: no more
+    /// "Pasted" after a silent miss). The text is left on the clipboard and kept for Paste Again, and
+    /// Press Enter is not sent. Only reported where the box can be read; elsewhere a sent paste
+    /// counts as <see cref="Injected"/>, as before.
+    /// </summary>
+    NotLanded,
 }
 
 public interface ITextInjector
@@ -29,7 +37,9 @@ public interface ITextInjector
     /// When the target is elevated, returns <see cref="InjectionResult.ClipboardOnlyElevatedTarget"/>
     /// without simulating paste or restoring the clipboard, so the caller can prompt for a manual
     /// Ctrl+V (real hardware input isn't blocked by UIPI, only synthetic input is) with the text
-    /// still in place to paste.
+    /// still in place to paste. The paste fits where it lands (ticket 18, <see cref="PastePlan"/>): a
+    /// terminal gets a long text in pieces, other boxes get one space where it joins their text, and
+    /// a list in a rich-text app goes in as real bullets.
     /// </summary>
     Task<InjectionResult> InjectAsync(string text);
 

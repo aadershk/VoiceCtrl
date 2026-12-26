@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { cx } from "../cx";
 import { readyHint } from "../hotkeyCopy";
@@ -66,12 +66,26 @@ export interface LatestHeroProps {
   onCopy: () => void;
   /** Smart cleanup edited it, so the original is offered back. */
   onRestoreOriginal?: (() => void) | undefined;
+  /** Smart cleanup or a rewrite edited it: "See what changed" opens the changes under the hero (4.1 · 19). */
+  onSeeChanges?: (() => void) | undefined;
+  /** The changes are open. */
+  changesOpen?: boolean;
 }
 
 /** Latest hero (§8): the one serif moment, Paste Again (primary) + Copy + the key-chip hint. */
-export function LatestHero({ text, context, pasteKeys, copied = false, onPasteAgain, onCopy, onRestoreOriginal }: LatestHeroProps) {
+export function LatestHero({
+  text,
+  context,
+  pasteKeys,
+  copied = false,
+  onPasteAgain,
+  onCopy,
+  onRestoreOriginal,
+  onSeeChanges,
+  changesOpen = false,
+}: LatestHeroProps) {
   return (
-    <section className="vc-card vc-hero" aria-label="Latest Transcription">
+    <section className="vc-card vc-hero" aria-label="Latest Dictation">
       <div className="vc-hero-meta">
         <b>Latest</b> · {context}
       </div>
@@ -86,6 +100,11 @@ export function LatestHero({ text, context, pasteKeys, copied = false, onPasteAg
         {onRestoreOriginal && (
           <Button variant="ghost" icon="retry" onClick={onRestoreOriginal}>
             Restore original
+          </Button>
+        )}
+        {onSeeChanges && (
+          <Button variant="ghost" aria-expanded={changesOpen} onClick={onSeeChanges}>
+            See what changed
           </Button>
         )}
         <span className="vc-hero-hint">
@@ -166,9 +185,26 @@ export interface InlineEditorProps {
 /** Inline editor (§8): a `--tint` card that replaces the row in place, Esc cancels. */
 export function InlineEditor({ children, saveLabel, onSave, onCancel, leading }: InlineEditorProps) {
   const ref = useRef<HTMLFormElement>(null);
+  // Closed, the keyboard goes back to what opened it, not to the top of the page. An Edit button
+  // is replaced by this editor, so the one back in its place (same label) takes the focus.
+  const [opener] = useState(() => {
+    const el = document.activeElement;
+    return el instanceof HTMLElement && el !== document.body ? { el, label: el.getAttribute("aria-label") } : null;
+  });
   useLayoutEffect(() => {
     if (ref.current) popoverEnter(ref.current, "top center");
   }, []);
+  useEffect(() => () => {
+    if (!opener) return;
+    setTimeout(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const label = opener.label;
+      const target = opener.el.isConnected
+        ? opener.el
+        : [...document.querySelectorAll<HTMLElement>("[aria-label]")].find((el) => label && el.getAttribute("aria-label") === label);
+      target?.focus();
+    });
+  }, [opener]);
   return (
     <form
       ref={ref}

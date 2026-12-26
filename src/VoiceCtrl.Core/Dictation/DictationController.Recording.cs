@@ -12,7 +12,7 @@ public sealed partial class DictationController
     {
         try
         {
-            await _collaborators.Recorder.StopAsync().ConfigureAwait(true);
+            await StopRecorderAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {

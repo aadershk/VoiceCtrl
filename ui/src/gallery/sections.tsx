@@ -96,7 +96,7 @@ export function TogglesSection() {
         onChange={setSetupMode}
         options={[
           { value: "online", label: "Online", badge: "Recommended", icon: "cloud", description: "Best accuracy, using Google Gemini. Needs a free API key and an internet connection." },
-          { value: "offline", label: "Offline", icon: "chip", description: "Runs entirely on this PC, so nothing ever leaves it. A one-time 700 MB download." },
+          { value: "offline", label: "Offline", icon: "chip", description: "Runs entirely on this PC, so nothing ever leaves it. A one-time 630 MB download." },
         ]}
       />
     </Section>
@@ -121,7 +121,7 @@ const NAV = [
   { id: "dictations", label: "Dictations", icon: "dictations" },
   { id: "dictionary", label: "Dictionary", icon: "dictionary" },
   { id: "snippets", label: "Snippets", icon: "snippets" },
-  { id: "profiles", label: "Profiles", icon: "profiles" },
+  { id: "style", label: "Style", icon: "style" },
   { id: "settings", label: "Settings", icon: "settings" },
 ] as const;
 
@@ -246,7 +246,7 @@ export function PopoversSection() {
             </div>
             <MenuSeparator />
             <MenuItem icon="window" onSelect={noop}>Open VoiceCtrl</MenuItem>
-            <MenuItem icon="copy" onSelect={noop}>Copy latest Transcription</MenuItem>
+            <MenuItem icon="copy" onSelect={noop}>Copy latest Dictation</MenuItem>
             <MenuItem icon="pause" onSelect={noop}>Pause</MenuItem>
             <MenuSeparator />
             <div className="g-flyout-mode">Mode<Segmented options={MODES} value={mode} onChange={setMode} label="Mode" /></div>
@@ -258,7 +258,7 @@ export function PopoversSection() {
       </div>
       <div className="g-stage">
         <Dialog open title="Clear all Dictations?" confirmLabel="Clear all" onConfirm={noop} onCancel={noop}>
-          This removes all 42 Dictations from this PC. It can't be undone. Your Dictionary, Snippets and Profiles stay.
+          This removes all 42 Dictations from this PC. It can't be undone. Your Dictionary, Snippets and Style stay.
         </Dialog>
       </div>
       <div className="g-stage" style={{ minHeight: 200 }}>

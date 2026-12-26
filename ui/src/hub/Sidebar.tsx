@@ -19,12 +19,14 @@ export interface SidebarProps {
   onResume: () => void;
   /** The "Updated to" card's version, or null for none. */
   updatedTo: string | null;
+  /** The card's line on what the update changed on this PC, or null for its usual hint. */
+  updateNote: string | null;
   onDismissUpdate: () => void;
 }
 
 /** The sidebar (research 10): logo, Quick Find, the five screens, then the update card (after an
  * update) and the status card. It never moves. */
-export function Sidebar({ current, status, theme, go, onToggleTheme, onResume, updatedTo, onDismissUpdate }: SidebarProps) {
+export function Sidebar({ current, status, theme, go, onToggleTheme, onResume, updatedTo, updateNote, onDismissUpdate }: SidebarProps) {
   const card = statusCardState(status, {
     openSettingsRow: (row) => go("settings", row),
     resume: onResume,
@@ -41,6 +43,7 @@ export function Sidebar({ current, status, theme, go, onToggleTheme, onResume, u
       {updatedTo !== null && (
         <UpdateCard
           version={updatedTo}
+          note={updateNote}
           onDismiss={onDismissUpdate}
           onWhatsNew={() => {
             openLink(releaseUrl(updatedTo));

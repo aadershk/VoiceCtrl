@@ -28,6 +28,59 @@ public class AdaptiveRewriteClientTests
             Calls++;
             return Throws is null ? Task.FromResult<string?>(name) : Task.FromException<string?>(Throws);
         }
+
+        public Task<RewriteOutcome> ApplyAsync(string instruction, string source, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Throws is null ? Task.FromResult(RewriteOutcome.Rewritten(name)) : Task.FromException<RewriteOutcome>(Throws);
+        }
+
+        public List<string> ReadAhead { get; } = [];
+
+        public Task ReadAheadAsync(string source, CancellationToken cancellationToken)
+        {
+            ReadAhead.Add(source);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>4.1 · 88: the text is read ahead only by the model that will rewrite it.</summary>
+    [Theory]
+    [InlineData(TranscriptionModePreference.Offline, true, true)]
+    [InlineData(TranscriptionModePreference.Online, true, false)]
+    [InlineData(TranscriptionModePreference.Auto, true, false)]
+    [InlineData(TranscriptionModePreference.Auto, false, true)]
+    public async Task ReadAhead_GoesToTheLocalModel_OnlyWhenItWillRewrite(TranscriptionModePreference mode, bool keyConfigured, bool readAhead)
+    {
+        (AdaptiveRewriteClient client, FakeRewriter online, FakeRewriter offline, _) = Build(mode, keyConfigured);
+
+        await client.ReadAheadAsync("text", CancellationToken.None);
+
+        Assert.Equal(readAhead ? ["text"] : [], offline.ReadAhead);
+        Assert.Empty(online.ReadAhead);
+    }
+
+    [Theory]
+    [InlineData(TranscriptionModePreference.Offline, "offline")]
+    [InlineData(TranscriptionModePreference.Online, "online")]
+    public async Task ASavedRewrite_FollowsTheModeLikeASpokenOne(TranscriptionModePreference mode, string appliedBy)
+    {
+        (AdaptiveRewriteClient client, _, _, _) = Build(mode);
+
+        RewriteOutcome outcome = await client.ApplyAsync("Make it clearer.", "text", CancellationToken.None);
+
+        Assert.Equal(appliedBy, outcome.Text);
+    }
+
+    [Fact]
+    public async Task ASavedRewrite_InAuto_FallsBackToTheLocalModel_WhenEveryProviderIsBusy()
+    {
+        (AdaptiveRewriteClient client, FakeRewriter online, _, _) = Build(TranscriptionModePreference.Auto);
+        online.Throws = new OnlineServiceException(System.Net.HttpStatusCode.ServiceUnavailable, "busy");
+
+        RewriteOutcome outcome = await client.ApplyAsync("Make it clearer.", "text", CancellationToken.None);
+
+        Assert.Equal("offline", outcome.Text);
     }
 
     private static (AdaptiveRewriteClient Client, FakeRewriter Online, FakeRewriter Offline, ApiKeyHealth Health) Build(

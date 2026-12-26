@@ -7,7 +7,7 @@ using VoiceCtrl.Core.Online;
 namespace VoiceCtrl.Core.Config;
 
 /// <summary>
-/// The Online providers' keys (one per provider, ticket 60) and the TypeSafe key, in %LocalAppData%\VoiceCtrl\secrets.bin, encrypted with DPAPI for
+/// The Online providers' keys (one per provider, ticket 60), in %LocalAppData%\VoiceCtrl\secrets.bin, encrypted with DPAPI for
 /// the current Windows user (spec §5.2). Kept apart from settings.json so that file can be shown,
 /// copied into diagnostics or hand-edited without ever exposing a key. Nothing here logs a key.
 /// </summary>
@@ -21,12 +21,10 @@ public sealed class SecretsStore
     private readonly string? _filePath;
     private readonly object _gate = new();
     private readonly Dictionary<OnlineProvider, string> _providerKeys = [];
-    private string _typeSafeApiKey;
 
     private SecretsStore(string? filePath, SecretsFile? file = null)
     {
         _filePath = filePath;
-        _typeSafeApiKey = file?.TypeSafeApiKey ?? string.Empty;
         foreach (OnlineProvider provider in OnlinePresets.FallbackOrder)
         {
             _providerKeys[provider] = (file is null ? null : FieldOf(file, provider)) ?? string.Empty;
@@ -52,19 +50,7 @@ public sealed class SecretsStore
         {
             lock (_gate)
             {
-                return [.. _providerKeys.Values.Where(key => key.Length > 0), .. _typeSafeApiKey.Length > 0 ? [_typeSafeApiKey] : Array.Empty<string>()];
-            }
-        }
-    }
-
-    /// <summary>Empty when not set.</summary>
-    public string TypeSafeApiKey
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _typeSafeApiKey;
+                return [.. _providerKeys.Values.Where(key => key.Length > 0)];
             }
         }
     }
@@ -99,7 +85,19 @@ public sealed class SecretsStore
         {
             byte[] json = ProtectedData.Unprotect(protectedBytes, Entropy, DataProtectionScope.CurrentUser);
             SecretsFile file = JsonSerializer.Deserialize<SecretsFile>(json, SettingsStore.JsonOptions) ?? new SecretsFile();
-            return new SecretsStore(filePath, file);
+            var store = new SecretsStore(filePath, file);
+
+            // 4.0's Dictionary Suggestions kept a TypeSafe key here; 4.1 removed them (4.1 · 22), so
+            // the key is not kept either.
+            if (!string.IsNullOrEmpty(file.TypeSafeApiKey))
+            {
+                lock (store._gate)
+                {
+                    store.Persist();
+                }
+            }
+
+            return store;
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
@@ -137,34 +135,6 @@ public sealed class SecretsStore
         }
     }
 
-    /// <summary>Saves the TypeSafe key, trimmed. Empty clears it.</summary>
-    public void SetTypeSafeApiKey(string key)
-    {
-        bool changed;
-        lock (_gate)
-        {
-            changed = SetAndPersist(ref _typeSafeApiKey, key.Trim());
-        }
-
-        if (changed)
-        {
-            Changed?.Invoke();
-        }
-    }
-
-    // Callers hold _gate, so the file always gets both keys as they stand together.
-    private bool SetAndPersist(ref string field, string value)
-    {
-        if (field == value)
-        {
-            return false;
-        }
-
-        field = value;
-        Persist();
-        return true;
-    }
-
     private void Persist()
     {
         if (_filePath is null)
@@ -181,7 +151,6 @@ public sealed class SecretsStore
                     NvidiaApiKey = _providerKeys[OnlineProvider.Nvidia],
                     OpenAiApiKey = _providerKeys[OnlineProvider.OpenAi],
                     OtherApiKey = _providerKeys[OnlineProvider.Other],
-                    TypeSafeApiKey = _typeSafeApiKey,
                 },
                 SettingsStore.JsonOptions);
             AtomicFile.WriteAllBytes(_filePath, ProtectedData.Protect(json, Entropy, DataProtectionScope.CurrentUser));
@@ -214,6 +183,7 @@ public sealed class SecretsStore
 
         public string? OtherApiKey { get; set; }
 
+        /// <summary>Read only to notice a 4.0 file that still holds one; never written.</summary>
         public string? TypeSafeApiKey { get; set; }
     }
 }

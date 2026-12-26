@@ -6,7 +6,9 @@ namespace VoiceCtrl.Core.Transcription;
 /// Decides whether the local model can add anything to a transcript the rules have already cleaned
 /// (research 33 §4, lever 3). Every skipped call saves the 2-4 s Smart cleanup costs, and a model
 /// that is not asked cannot invent a word. Parakeet's text is already punctuated and capitalised, so
-/// a plain fluent sentence gains little.
+/// at Light a plain fluent sentence gains little. Clean and Polished always ask: a grammar slip ("we
+/// needs", "I go there yesterday") reads as fluent to any rule, and the owner wants it fixed on every
+/// Dictation (4.1 · 86).
 /// </summary>
 internal static partial class SmartCleanupGate
 {
@@ -16,14 +18,22 @@ internal static partial class SmartCleanupGate
     /// shorter one is one paragraph, and asking the model costs it about 6 s on a laptop.</summary>
     private const int MinParagraphingWords = 40;
 
-    public static bool ShouldRun(string ruleCleanedText, PromptContext context)
+    public static bool ShouldRun(string ruleCleanedText, PromptContext context) =>
+        WordCount(ruleCleanedText) >= MinWords &&
+        (context.CleanupLevel is CleanupLevels.Aggressive or CleanupLevels.Standard || HasWorkBesidesGrammar(ruleCleanedText, context));
+
+    /// <summary>True when Clean asks the model only for grammar (4.1 · 86): no correction, list,
+    /// filler or layout in the text. Such a run never holds the paste past the release wait; on a PC
+    /// too slow for it the text is pasted as the rules left it, as before 86.</summary>
+    public static bool ForGrammarOnly(string ruleCleanedText, PromptContext context) =>
+        context.CleanupLevel == CleanupLevels.Standard && WordCount(ruleCleanedText) >= MinWords &&
+        !HasWorkBesidesGrammar(ruleCleanedText, context);
+
+    /// <summary>Work only the model can do besides grammar: a retraction, a list, a filler the rules
+    /// leave, paragraphs, or items an AI prompt's hint asks for. Polished always has its tightening.</summary>
+    private static bool HasWorkBesidesGrammar(string ruleCleanedText, PromptContext context)
     {
         int words = WordCount(ruleCleanedText);
-        if (words < MinWords)
-        {
-            return false;
-        }
-
         if (context.CleanupLevel == CleanupLevels.Aggressive)
         {
             return true;
@@ -51,6 +61,18 @@ internal static partial class SmartCleanupGate
 
         return asksForStructure || SpokenEditPattern().IsMatch(ruleCleanedText) || OpeningFillerPattern().IsMatch(ruleCleanedText);
     }
+
+    /// <summary>
+    /// A spoken correction: the speaker takes back what they just said ("make that Sarah", "scratch
+    /// that", "no wait"). The rules can't apply one, so without the model the text would say the
+    /// wrong thing; a long text holding one is cleaned even where this PC is slow (owner, 4.1 · 10).
+    /// </summary>
+    public static bool HasSpokenCorrection(string text) => CorrectionPattern().IsMatch(text);
+
+    [GeneratedRegex(
+        @"\b(?:no,? wait|wait,? no|scratch that|make that|correction|actually,? (?:no|make (?:it|that)|change (?:it|that)|i meant)|i mean,? (?:no|not))\b",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex CorrectionPattern();
 
     /// <summary>"So," "Okay so" "Well," opening the text: a filler only the model can tell from a word
     /// that belongs ("So the plan is" vs "So, quick update").</summary>

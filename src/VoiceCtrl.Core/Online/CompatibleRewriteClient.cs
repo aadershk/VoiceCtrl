@@ -21,15 +21,19 @@ internal sealed class CompatibleRewriteClient : IRewriteClient, IDisposable
     private readonly Func<string> _key;
     private readonly IInstructionTranscriber? _localSpeech;
     private readonly PersonalizationStore _personalization;
+    private readonly Func<IReadOnlyList<SavedRewrite>> _savedRewrites;
 
     /// <param name="handler">Test seam for the network; null uses the real one.</param>
+    /// <param name="savedRewrites">The Saved rewrites, so saying one's name applies it; null for none.</param>
     public CompatibleRewriteClient(
-        Func<OnlineEndpoint> endpoint, Func<string> key, IInstructionTranscriber? localSpeech, PersonalizationStore? personalization, HttpMessageHandler? handler = null)
+        Func<OnlineEndpoint> endpoint, Func<string> key, IInstructionTranscriber? localSpeech, PersonalizationStore? personalization,
+        HttpMessageHandler? handler = null, Func<IReadOnlyList<SavedRewrite>>? savedRewrites = null)
     {
         _endpoint = endpoint;
         _key = key;
         _localSpeech = localSpeech;
         _personalization = personalization ?? PersonalizationStore.Empty;
+        _savedRewrites = savedRewrites ?? (() => []);
         _http = handler is null ? new HttpClient() : new HttpClient(handler);
         _http.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
     }
@@ -43,7 +47,8 @@ internal sealed class CompatibleRewriteClient : IRewriteClient, IDisposable
         // instruction down and the (stronger) text model applies it, as NVIDIA's super-vl does.
         if (endpoint.HearsAudio && heard is null && endpoint.TextModel == endpoint.AudioModel)
         {
-            reply = await AskAsync(endpoint, [ChatMessage.User(RewriteText.GeminiPrompt(dictionary, source), instructionAudio)], cancellationToken).ConfigureAwait(false);
+            string prompt = RewriteText.GeminiPrompt(dictionary, source, _savedRewrites());
+            reply = await AskAsync(endpoint, [ChatMessage.User(prompt, instructionAudio)], cancellationToken).ConfigureAwait(false);
             if (reply.Trim() == NoSpeechSentinel)
             {
                 return RewriteOutcome.NoInstruction;
@@ -57,9 +62,23 @@ internal sealed class CompatibleRewriteClient : IRewriteClient, IDisposable
                 return RewriteOutcome.NoInstruction;
             }
 
+            instruction = SavedRewriteNames.Resolve(instruction, _savedRewrites());
             reply = await AskAsync(endpoint, TextMessages(dictionary, instruction, source), cancellationToken).ConfigureAwait(false);
         }
 
+        return Outcome(endpoint, reply, source);
+    }
+
+    /// <summary>A Saved rewrite: its written instruction to the text model, nothing to hear.</summary>
+    public async Task<RewriteOutcome> ApplyAsync(string instruction, string source, CancellationToken cancellationToken)
+    {
+        OnlineEndpoint endpoint = _endpoint();
+        string reply = await AskAsync(endpoint, TextMessages(_personalization.Dictionary, instruction, source), cancellationToken).ConfigureAwait(false);
+        return Outcome(endpoint, reply, source);
+    }
+
+    private static RewriteOutcome Outcome(OnlineEndpoint endpoint, string reply, string source)
+    {
         string? rewritten = RewriteText.Clean(reply, source);
         if (rewritten is null)
         {

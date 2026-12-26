@@ -117,6 +117,9 @@ internal sealed class WebViewRuntime
     private static async Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
         Directory.CreateDirectory(UserDataPaths.WebView2);
+
+        // Before every start, or the engine signs in to the Windows Microsoft account (VED-143).
+        WebViewLocalState.ForgetProfileList(UserDataPaths.WebView2);
         var options = new CoreWebView2EnvironmentOptions
         {
             AdditionalBrowserArguments = QuietBrowserArguments,

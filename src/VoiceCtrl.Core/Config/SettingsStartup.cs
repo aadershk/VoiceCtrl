@@ -24,6 +24,9 @@ public static class SettingsStartup
 
         // Ticket 60: a Gemini key keeps Gemini; everyone else starts on NVIDIA.
         Online.ProviderMigration.Apply(settings, secrets);
+
+        // 4.1 · 43: a 4.0 install on the old Rewrite key is told once that it moved to Win + Alt.
+        Hotkey.RewriteKeyMove.Apply(settings);
         return (settings, secrets);
     }
 

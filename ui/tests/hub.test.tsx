@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createBridge } from "../src/bridge/bridge";
 import type { AppStatus } from "../src/bridge/contracts.g";
 import { createMockHost, defaultSnapshot } from "../src/bridge/mock";
-import { Hub } from "../src/hub/Hub";
+import { Hub, SAVE_FAILED_TOAST } from "../src/hub/Hub";
 import type { HubProps } from "../src/hub/Hub";
 import { useHub } from "../src/hub/hubContext";
 import { startTargetFromQuery } from "../src/hub/screens";
@@ -37,11 +37,13 @@ describe("Hub frame", () => {
   it("switches screens from the sidebar", async () => {
     await renderHub();
 
-    fireEvent.click(within(nav()).getByRole("button", { name: "Profiles" }));
+    fireEvent.click(within(nav()).getByRole("button", { name: "Snippets" }));
     await settle();
 
-    expect(within(nav()).getByRole("button", { name: "Profiles" }).getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Profiles");
+    expect(within(nav()).getByRole("button", { name: "Snippets" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Snippets");
+    // 4.1 · 45: Profiles moved onto the Style screen.
+    expect(within(nav()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Dictations", "Dictionary", "Snippets", "Style", "Settings"]);
   });
 
   it("drives the window through window.* and swaps the maximize glyph on window.state", async () => {
@@ -80,6 +82,17 @@ describe("Opening at a place the host asked for", () => {
     await settle();
 
     expect(within(nav()).getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("A setting that fails to save", () => {
+  it("shows an error toast on settings.saveFailed, on any screen", async () => {
+    const host = await renderHub({}, () => null);
+
+    host.emit("settings.saveFailed", {});
+    await settle();
+
+    expect(screen.getByRole("status").textContent).toContain(SAVE_FAILED_TOAST);
   });
 });
 
@@ -201,6 +214,30 @@ describe("Quick Find", () => {
     expect(quickFind().getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("Settings opens with More settings closed, and a landing on a tucked row opens it (4.1 · 44)", async () => {
+    await renderHub();
+    fireEvent.click(within(nav()).getByRole("button", { name: "Settings" }));
+    await settle();
+
+    const toggle = screen.getByRole("button", { name: /^More settings/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById("find-theme")).not.toBeNull();
+    expect(document.getElementById("find-sound-cues")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(document.getElementById("find-sound-cues")).not.toBeNull();
+    fireEvent.click(toggle);
+    expect(document.getElementById("find-sound-cues")).toBeNull();
+
+    fireEvent.focus(quickFind());
+    fireEvent.change(quickFind(), { target: { value: "sound cues" } });
+    fireEvent.keyDown(quickFind(), { key: "Enter" });
+    await settle();
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById("find-sound-cues")?.classList.contains("vc-setting-flash")).toBe(true);
+  });
+
   it("a click on a result goes there", async () => {
     await renderHub();
     fireEvent.focus(quickFind());
@@ -244,6 +281,21 @@ describe("Status card", () => {
     await renderHub({ status: status({ kind: "apiKeyNotWorking", offlineFallback }) });
 
     fireEvent.click(screen.getByRole("button", { name: new RegExp(`Gemini key not working.*${hint}`) }));
+    await settle();
+
+    expect(document.getElementById("find-api-key")?.classList.contains("vc-setting-flash")).toBe(true);
+  });
+
+  it.each([
+    [true, "credit", /Gemini credit used up.*Using Offline until you top up/],
+    [false, "credit", /Gemini credit used up.*Top up to keep using Online/],
+    [true, "dailyLimit", /Gemini daily limit reached.*Using Offline until \d\d:\d\d/],
+  ] as const)("Gemini used up says why and opens the key row (fallback %s, %s; 4.1 · 83)", async (offlineFallback, reason, name) => {
+    await renderHub({
+      status: status({ kind: "onlineUsedUp", offlineFallback, usedUp: { reason, until: "2026-12-17T08:00:00Z" } }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name }));
     await settle();
 
     expect(document.getElementById("find-api-key")?.classList.contains("vc-setting-flash")).toBe(true);
@@ -335,6 +387,13 @@ describe("The Updated to card", () => {
     expect(within(card()!).getByText("Installed when VoiceCtrl started")).toBeTruthy();
   });
 
+  it("says what the update changed on this PC in place of the hint (4.1 · 79)", async () => {
+    await renderHub({ updatedTo: "4.1.0", updateNote: "Smart cleanup moves to Standard: lighter and faster." });
+
+    expect(within(card()!).getByText("Smart cleanup moves to Standard: lighter and faster.")).toBeTruthy();
+    expect(within(card()!).queryByText("Installed when VoiceCtrl started")).toBeNull();
+  });
+
   it("goes for good on ✕", async () => {
     const host = await renderHub({ updatedTo: "4.1.0" });
 
@@ -355,6 +414,17 @@ describe("The Updated to card", () => {
     expect(open).toHaveBeenCalledWith("https://github.com/aadershk/VoiceCtrl/releases/tag/v4.1.0", "_blank", "noopener");
     expect(card()).toBeNull();
     expect(host.calls.at(-1)?.name).toBe("app.dismissUpdateCard");
+    open.mockRestore();
+  });
+
+  it("opens the release list for a release candidate, which has no public release notes", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await renderHub({ updatedTo: "4.1.0-rc.1" });
+
+    fireEvent.click(within(screen.getByRole("region", { name: "Updated to 4.1.0-rc.1" })).getByRole("button", { name: /See what's new/ }));
+    await settle();
+
+    expect(open).toHaveBeenCalledWith("https://github.com/aadershk/VoiceCtrl/releases", "_blank", "noopener");
     open.mockRestore();
   });
 });

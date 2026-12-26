@@ -66,6 +66,15 @@ public static class NativeMethods
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
 
+    // --- Pausing a child process (4.1 · 68) ---
+    // Every thread is held at its next return to user mode, so none is paused inside a kernel lock.
+    // Returns an NTSTATUS: 0 on success.
+    [DllImport("ntdll.dll")]
+    public static extern int NtSuspendProcess(IntPtr processHandle);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtResumeProcess(IntPtr processHandle);
+
     // --- Real-time key state (Trigger Key stale-flag cross-check) ---
     // Physical key state independent of any thread's message queue — used to cross-check a
     // tracker's internal "is this key down" flag against what Windows actually reports right now,
@@ -192,6 +201,7 @@ public static class NativeMethods
     public const int VK_C = 0x43;
     public const int VK_LEFT = 0x25;
     public const int VK_RIGHT = 0x27;
+    public const int VK_BACK = 0x08;
     public const int VK_V = 0x56;
     public const int VK_RETURN = 0x0D;
 

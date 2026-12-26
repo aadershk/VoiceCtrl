@@ -38,6 +38,29 @@ public class DictationControllerTests
         Assert.Equal(OverlayPhase.Pasted, rig.Phase);
         Assert.Equal("Meet at noon.", rig.Last.Text);
         Assert.Equal("Meet at noon.", rig.History.Entries[0].Text);
+
+        // The stats strip counts the words and the recording's length (4.1 · 24).
+        Assert.Equal(3, rig.History.Totals?.Words);
+        Assert.Equal(rig.Recorder.ClipLength.TotalSeconds, rig.History.Totals?.SpokenSeconds);
+    }
+
+    [Fact]
+    public async Task AMemoryLine_IsShownOnThePasteItChanged_AndOnlyOnThatOne()
+    {
+        var rig = new Rig();
+        await rig.Controller.ToggleBar();
+        rig.MemoryNotice = OverlayNotice.MemoryCritical;
+
+        await rig.Controller.Tap();
+        await rig.Controller.Tap();
+        Assert.Single(rig.Injector.Pasted);
+        Assert.Equal(OverlayPhase.Notice, rig.Phase);
+        Assert.Equal(OverlayNotice.MemoryCritical, rig.Controller.View.Notice);
+
+        rig.Timer.Advance(DictationController.NoticeDuration);
+        await rig.Controller.Tap();
+        await rig.Controller.Tap();
+        Assert.Equal(OverlayPhase.Pasted, rig.Phase);
     }
 
     [Fact]

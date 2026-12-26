@@ -7,19 +7,24 @@ namespace VoiceCtrl.Core.Transcription;
 /// <param name="ToneAwareness">Whether VoiceCtrl may guess a tone from the foreground app.</param>
 /// <param name="PressEnter">The Press Enter setting, read at each Dictation.</param>
 /// <param name="Styles">The Style screen's settings, read at each Dictation; null is a fresh install's.</param>
+/// <param name="SpokenSymbols">The Spoken symbols setting (ticket 31), read at each Dictation; on by default.</param>
 internal sealed record PromptDefaults(
     string DefaultCleanup,
     bool ToneAwareness,
     IReadOnlyCollection<string> PromptStyleApps,
     IReadOnlyCollection<string> ChatStyleApps,
     bool PressEnter = false,
-    StyleSettings? Styles = null);
+    StyleSettings? Styles = null,
+    bool SpokenSymbols = true);
 
 /// <summary>Everything about a single request that depends on which application the speaker is
 /// dictating into. Resolved once per transcription, since a Profile can override any of it.</summary>
 /// <param name="Chat">A chat message's layout (ticket 59): one paragraph in a personal chat, paragraphs by topic in a work chat.</param>
 /// <param name="Kind">The app's kind, before any Profile: what the built-in treatment was based on.</param>
 /// <param name="Style">The app's Style, after its Profile; null keeps capitals and punctuation as they come.</param>
+/// <param name="SpokenSymbols">Whether "slash", "comma" and the like may become the character (ticket 31).</param>
+/// <param name="Terminal">A terminal is in front: it never gets a closing full stop.</param>
+/// <param name="WhileTalking">A part of a long Dictation cleaned while the person still talks: nobody waits on it yet (4.1 · 46).</param>
 /// <summary>How a chat message is laid out (ticket 59): like a typed text, never a line a sentence.</summary>
 internal enum ChatLayout
 {
@@ -42,7 +47,10 @@ internal readonly record struct PromptContext(
     bool PressEnter = false,
     ChatLayout Chat = ChatLayout.None,
     AppKind Kind = AppKind.Other,
-    Style? Style = null);
+    Style? Style = null,
+    bool SpokenSymbols = false,
+    bool Terminal = false,
+    bool WhileTalking = false);
 
 /// <summary>
 /// The Gemini prompt (spec §5.3): the fixed rules, then the Cleanup Level, the user's notes and
@@ -71,12 +79,27 @@ internal static class GeminiPrompt
            structure, so an application hint about tone or style never removes it.
         6. Transcribe in the same language the speaker used.
         7. If the audio is silent or has no discernible speech, respond with exactly: [NO_SPEECH_DETECTED]
+        """;
+
+    // Each set of closing rules opens with an empty line, so the short prompt reads exactly as it did
+    // before the long one was split off.
+    private const string OriginalRules = """
+
         8. Output ONLY the final text, plus the block in rule 9 when it applies. No preamble, no
            quotes, no markdown fences, no "Here is...".
         9. If the final text differs from what was said by more than punctuation and capital
            letters (a filler removed, a correction applied, a list laid out), end your answer with
            a line holding exactly [ORIGINAL_TRANSCRIPT] and then, unchanged, what was said. Otherwise
            add nothing after the final text.
+        """;
+
+    // A long Dictation asks for no Original (4.1 · 42): with rule 9, Gemini stopped after the first
+    // part's Original or wrote one per paragraph, and lost the rest of the words.
+    private const string WholeTextRule = """
+
+        8. Answer with JSON only, as {"text": "..."}: the whole final text. Write down everything the
+           speaker said, in order, even where the topic changes or it sounds like several messages.
+           Never leave a part out.
         """;
 
     // Structural only (CONTEXT.md, Email Layout): the model moves the words it heard into an
@@ -136,17 +159,39 @@ internal static class GeminiPrompt
             ProfileCleanup(profile) ?? defaults.DefaultCleanup,
             toneHint,
             formattingHint,
-            NullIfBlank(profile?.Instructions),
+            Capped(NullIfBlank(profile?.Instructions)),
             profile?.EmailLayout ?? kind == AppKind.Email,
             defaults.PressEnter,
             FormattingHintMapper.ChatLayoutOf(formattingHint),
             kind,
-            style);
+            style,
+            defaults.SpokenSymbols,
+            AppKinds.IsTerminal(processName));
     }
 
-    public static string Build(PromptContext context, string styleNotes, IReadOnlyList<DictionaryEntry> dictionary) =>
+    /// <param name="wholeText">A long Online Dictation: the answer is JSON holding the text alone, with no Original.</param>
+    /// <param name="flashLite">Gemini Flash-Lite answers (4.1 · 69): it writes symbols' names as words, for the
+    /// careful rules to turn into characters, and an AI tool's hint shows it a list said as one sentence.</param>
+    public static string Build(
+        PromptContext context, string styleNotes, IReadOnlyList<DictionaryEntry> dictionary, bool wholeText = false, bool flashLite = false) =>
         string.Format(Template, CleanupLevelMapper.Resolve(context.CleanupLevel)) +
-        ContextSections(context, styleNotes, dictionary);
+        (wholeText ? WholeTextRule : OriginalRules) +
+        SymbolRule(context, wholeText ? 9 : 10, flashLite) +
+        ContextSections(context, styleNotes, dictionary) +
+        (flashLite && FormattingHintMapper.IsStructured(context.FormattingHint) ? LiteListExample : string.Empty);
+
+    // Flash-Lite left "It should use X, add Y and keep Z" as one sentence where 3.6 Flash and the local
+    // model make it a list (4.1 · 69).
+    private const string LiteListExample =
+        "\n\nFor an AI tool, several things asked for in one sentence are a list too: \"It should use the " +
+        "repository pattern, add unit tests and keep the API the same\" becomes \"It should:\" on its own line, " +
+        "then \"- Use the repository pattern\", \"- Add unit tests\", \"- Keep the API the same\", one a line. " +
+        "Items said with \"first\", \"second\", \"third\" become a \"1.\" \"2.\" \"3.\" list without those words.";
+
+    /// <summary>The Spoken symbols rule as rule <paramref name="number"/> of a prompt's list, or nothing
+    /// when the setting is off. Shared by every prompt, so both engines judge a symbol alike.</summary>
+    internal static string SymbolRule(PromptContext context, int number, bool asWords = false) =>
+        context.SpokenSymbols ? $"\n{number}. {(asWords ? SpokenSymbols.WordsRule : SpokenSymbols.PromptRule)}" : string.Empty;
 
     /// <summary>Everything after the fixed rules: the user's notes, Dictionary, the app's hints and
     /// the layout rules. Shared with the local text prompt, so a Profile means the same thing in
@@ -161,16 +206,7 @@ internal static class GeminiPrompt
                       $"takes priority if these ever conflict with it:\n{styleNotes.Trim()}";
         }
 
-        if (dictionary.Count > 0)
-        {
-            // Framed as spelling rather than as vocabulary on purpose. The failure mode worth
-            // guarding against is the model reaching for a listed term because it appears in the
-            // prompt, when the speaker said something else entirely.
-            prompt += "\n\nSpelling reference. These are names and terms this speaker uses. When " +
-                      "something in the audio clearly matches one of these, spell it exactly as " +
-                      "written here. Never insert one that was not actually said:\n- " +
-                      string.Join("\n- ", dictionary.Select(FormatSpellingLine));
-        }
+        prompt += SpellingSection(dictionary);
 
         if (!string.IsNullOrWhiteSpace(context.ToneHint))
         {
@@ -189,6 +225,12 @@ internal static class GeminiPrompt
             prompt += "\n\n" + EmailLayoutInstruction;
         }
 
+        // Owner (4.1 · 86): a text to a friend keeps "gonna" and "ain't"; an email or a document gets them in standard English.
+        if (context.Chat != ChatLayout.None)
+        {
+            prompt += "\n\n" + ChatCasualWords;
+        }
+
         if (!string.IsNullOrWhiteSpace(context.ExtraInstructions))
         {
             prompt += "\n\nInstructions for this specific application, from the user's profile for " +
@@ -203,6 +245,26 @@ internal static class GeminiPrompt
 
         return prompt;
     }
+
+    private const string ChatCasualWords =
+        "This is a chat message: keep casual words such as \"gonna\", \"wanna\" and \"ain't\" as said, and fix only real grammar mistakes.";
+
+    /// <summary>The Dictionary lines, or nothing. The local prompt puts them after the app's notes,
+    /// which then stay read from the prime (4.1 · 80); Online keeps them where they always were.</summary>
+    internal static string SpellingSection(IReadOnlyList<DictionaryEntry> dictionary) =>
+        // Framed as spelling rather than as vocabulary on purpose. The failure mode worth
+        // guarding against is the model reaching for a listed term because it appears in the
+        // prompt, when the speaker said something else entirely.
+        dictionary.Count == 0 ? string.Empty
+        : "\n\nSpelling reference. These are names and terms this speaker uses. When " +
+          "something in the audio clearly matches one of these, spell it exactly as " +
+          "written here. Never insert one that was not actually said:\n- " +
+          string.Join("\n- ", dictionary.Select(FormatSpellingLine));
+
+    /// <summary>How I write here as the editor caps it, for a hand-edited file: every word of it is
+    /// read again at each new prompt start (4.1 · 80).</summary>
+    private static string? Capped(string? instructions) =>
+        instructions is { Length: > ProfileLibrary.MaxInstructionsLength } ? instructions[..ProfileLibrary.MaxInstructionsLength] : instructions;
 
     /// <summary>The Profile's own Cleanup Level, or null for Default. A value that isn't one of the
     /// stored names (a typo in a hand-edited file) also means Default, not "standard".</summary>

@@ -45,7 +45,7 @@
 .vc-btn:disabled { opacity: .45; }
 .vc-btn .vc-icon { width: 16px; height: 16px; }
 .vc-btn-primary { background: var(--btn); color: var(--btn-ink); }
-.vc-btn-primary:hover:not(:disabled) { opacity: .9; }
+.vc-btn-primary:hover:not(:disabled) { background: var(--btn-hover); }
 .vc-btn-secondary { border: 1px solid var(--line-2); }
 .vc-btn-secondary:hover:not(:disabled) { background: var(--hover); }
 .vc-btn-ghost { padding: 0 10px; color: var(--ink-2); }
@@ -130,6 +130,8 @@ textarea.vc-input { height: 76px; padding: 10px 12px; line-height: 1.5; resize: 
   color: var(--danger);
 }
 .vc-field-error .vc-icon { width: 16px; height: 16px; margin-top: 1px; }
+/* A quiet line under a control, e.g. a word count (4.1 · 19). */
+.vc-field-help { display: block; margin-top: 6px; font-size: 13px; color: var(--ink-3); }
 
 /* Switch: the knob slides 16 px on the spring. */
 .vc-switch {
@@ -255,6 +257,15 @@ textarea.vc-input { height: 76px; padding: 10px 12px; line-height: 1.5; resize: 
 }
 .vc-radio-card[aria-checked="true"] .vc-radio-dot { border-color: var(--ink); }
 .vc-radio-card[aria-checked="true"] .vc-radio-dot::after { transform: none; }
+/* Compact: one bordered list of rows, for four choices in little height. */
+.vc-radio-group-compact { gap: 0; border: 1px solid var(--line-2); border-radius: var(--r-card); overflow: hidden; }
+.vc-radio-group-compact .vc-radio-card { padding: 7px 14px; gap: 12px; border: 0; border-radius: 0; }
+.vc-radio-group-compact .vc-radio-card + .vc-radio-card { border-top: 1px solid var(--line); }
+.vc-radio-group-compact .vc-radio-card[aria-checked="true"] { background: var(--tint); box-shadow: none; }
+.vc-radio-group-compact .vc-radio-card[aria-checked="true"] .vc-badge { background: var(--panel); }
+.vc-radio-group-compact .vc-radio-card-text { gap: 0; }
+.vc-radio-group-compact .vc-radio-card-title { font-size: 14px; }
+.vc-radio-group-compact .vc-radio-card-desc { font-size: 12.5px; line-height: 1.4; }
 
 /* Chips */
 .vc-key {

@@ -86,6 +86,56 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Contains("\"engineRecord\": true", File.ReadAllText(SettingsPath));
     }
 
+    // 4.1 · 44 took the Smart cleanup switch and Engine record out of Settings: a file that set them
+    // still loads with them as they were, and opening it writes nothing.
+    [Fact]
+    public void Open_A40File_KeepsSmartCleanupOff_AndTheEngineRecord_AndLeavesTheFileAlone()
+    {
+        // The fields v4.0.0's UserSettings wrote, as it wrote them.
+        const string fileFrom40 = """
+            {
+              "version": 1,
+              "dictation": { "soundCues": true, "pressEnter": false, "muteOtherAudio": true },
+              "transcription": {
+                "mode": "offline",
+                "defaultCleanup": "light",
+                "offlinePack": "none",
+                "smartCleanup": false,
+                "smartCleanupTier": "standard"
+              },
+              "overlay": { "dock": "bottom", "alwaysShow": false },
+              "privacy": { "keepDictations": "last50", "suggestDictionaryWords": false, "engineRecord": true },
+              "app": { "theme": "dark", "startWithWindows": true, "setupComplete": true, "automaticUpdates": true, "lastRunVersion": "4.0.0" }
+            }
+            """;
+        File.WriteAllText(SettingsPath, fileFrom40);
+
+        UserSettings settings = SettingsStore.Open(SettingsPath, () => throw new InvalidOperationException("seed must not run")).Current;
+
+        Assert.False(settings.Transcription.SmartCleanup);
+        Assert.Equal("light", settings.Transcription.DefaultCleanup);
+        Assert.True(settings.Privacy.EngineRecord);
+        Assert.Equal(fileFrom40, File.ReadAllText(SettingsPath));
+    }
+
+    [Fact]
+    public void Open_A41File_LoadsAsSaved_AndLeavesTheFileAlone()
+    {
+        SettingsStore.Open(SettingsPath, () => new UserSettings()).Update(s => s with
+        {
+            Transcription = s.Transcription with { DefaultCleanup = "verbatim", SmartCleanup = false },
+            Privacy = s.Privacy with { EngineRecord = true },
+        });
+        string saved = File.ReadAllText(SettingsPath);
+
+        UserSettings settings = SettingsStore.Open(SettingsPath, () => throw new InvalidOperationException("seed must not run")).Current;
+
+        Assert.Equal("verbatim", settings.Transcription.DefaultCleanup);
+        Assert.False(settings.Transcription.SmartCleanup);
+        Assert.True(settings.Privacy.EngineRecord);
+        Assert.Equal(saved, File.ReadAllText(SettingsPath));
+    }
+
     [Fact]
     public void KeepDictations_DefaultsToTheLast50_AndIsSavedAsCamelCase()
     {
@@ -278,6 +328,25 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 6)]
+    [InlineData(250, 0)]
+    [InlineData(-1, 6)]
+    public void Open_ACleanupSpeedThatIsNotASpeed_IsDropped(double read, double write)
+    {
+        File.WriteAllText(SettingsPath, """{"version":1,"transcription":{"smartCleanupSpeed":{"model":"llm-qwen3-4b","readTokensPerSecond":READ,"writeTokensPerSecond":WRITE}}}""".Replace("READ", $"{read}").Replace("WRITE", $"{write}"));
+
+        Assert.Null(SettingsStore.Open(SettingsPath, () => new UserSettings()).Current.Transcription.SmartCleanupSpeed);
+    }
+
+    [Fact]
+    public void Open_AMeasuredCleanupSpeed_IsKept()
+    {
+        File.WriteAllText(SettingsPath, """{"version":1,"transcription":{"smartCleanupSpeed":{"model":"llm-qwen3-4b","readTokensPerSecond":250,"writeTokensPerSecond":6.5}}}""");
+
+        Assert.Equal(6.5, SettingsStore.Open(SettingsPath, () => new UserSettings()).Current.Transcription.SmartCleanupSpeed?.WriteTokensPerSecond);
+    }
+
+    [Theory]
     [InlineData("""{"version":1,"dictation":{"pasteAgain":null}}""")]
     [InlineData("""{"version":1,"dictation":{"pasteAgain":{"modifiers":["Shift"],"keyVk":86,"keyLabel":"V"}}}""")]
     [InlineData("""{"version":1,"dictation":{"pasteAgain":{"modifiers":["Ctrl"],"keyVk":0,"keyLabel":""}}}""")]
@@ -317,6 +386,65 @@ public sealed class SettingsStoreTests : IDisposable
 
         Assert.Equal(ThemePreference.Light, store.Current.App.Theme);
         Assert.Equal(original, File.ReadAllText(SettingsPath));
+    }
+
+    [Fact]
+    public void Update_WhenTheFileIsLocked_StillApplies_AndRaisesSaveFailedAfterTheSectionEvent()
+    {
+        SettingsStore store = SettingsStore.Open(SettingsPath, () => new UserSettings());
+        var events = new List<string>();
+        store.AppChanged += _ => events.Add("app");
+        store.SaveFailed += () => events.Add("save failed");
+
+        using (new FileStream(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            store.Update(s => s with { App = s.App with { Theme = ThemePreference.Light } });
+        }
+
+        Assert.Equal(ThemePreference.Light, store.Current.App.Theme);
+        Assert.Equal(["app", "save failed"], events);
+    }
+
+    [Fact]
+    public void Update_ThatSaves_DoesNotRaiseSaveFailed()
+    {
+        SettingsStore store = SettingsStore.Open(SettingsPath, () => new UserSettings());
+        int failures = 0;
+        store.SaveFailed += () => failures++;
+
+        store.Update(s => s with { App = s.App with { Theme = ThemePreference.Light } });
+        store.Update(s => s);
+
+        Assert.Equal(0, failures);
+    }
+
+    [Fact]
+    public void Update_InARunThatCouldNotReadTheFile_RaisesSaveFailed()
+    {
+        File.WriteAllText(SettingsPath, """{"version":1}""");
+        SettingsStore store;
+        using (new FileStream(SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            store = SettingsStore.Open(SettingsPath, () => new UserSettings());
+        }
+
+        int failures = 0;
+        store.SaveFailed += () => failures++;
+        store.Update(s => s with { App = s.App with { Theme = ThemePreference.Light } });
+
+        Assert.Equal(1, failures);
+    }
+
+    [Fact]
+    public void Update_OnAStoreWithNoFile_DoesNotRaiseSaveFailed()
+    {
+        SettingsStore store = SettingsStore.InMemory(new UserSettings());
+        int failures = 0;
+        store.SaveFailed += () => failures++;
+
+        store.Update(s => s with { App = s.App with { Theme = ThemePreference.Light } });
+
+        Assert.Equal(0, failures);
     }
 
     public void Dispose()

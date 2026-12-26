@@ -32,6 +32,7 @@ internal sealed class SurfaceForm : Form
     private readonly Action<BridgeDispatcher> _registerCommands;
     private WebSurface? _surface;
     private bool _reportedMaximized;
+    private bool _movingByHand;
 
     public SurfaceForm(WebViewRuntime runtime, SurfacePage page, Action<BridgeDispatcher> registerCommands)
     {
@@ -69,6 +70,9 @@ internal sealed class SurfaceForm : Form
         // DESIGN §5 sizes are what the user sees: the client area, since the side and bottom
         // borders that remain are Windows' invisible resize margins.
         Size = FitToScreen(Scale(_page.Size, WindowDpi()) + FrameSize());
+
+        // CenterScreen centred the form at its 300×300 default size, before it had this one.
+        CenterToScreen();
 
         _surface = new WebSurface(_runtime, Handle, _page.File, dispatcher =>
         {
@@ -141,6 +145,25 @@ internal sealed class SurfaceForm : Form
         _surface?.NotifyParentMoved();
     }
 
+    protected override void OnResizeBegin(EventArgs e)
+    {
+        base.OnResizeBegin(e);
+        _movingByHand = true;
+    }
+
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+        _movingByHand = false;
+    }
+
+    /// <summary>Windows has just scaled the window with the display; keep it whole on screen.</summary>
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        KeepOnScreen();
+    }
+
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
@@ -187,6 +210,11 @@ internal sealed class SurfaceForm : Form
                     m.Result = HitTestClient(m.LParam);
                 }
 
+                return;
+            case Win32.WM_SETTINGCHANGE when m.WParam == Win32.SPI_SETWORKAREA:
+                // The taskbar grows a moment after a scale change, under the window's bottom edge.
+                base.WndProc(ref m);
+                KeepOnScreen();
                 return;
             case Win32.WM_GETMINMAXINFO when _page.MinimumSize is { } minimum:
                 base.WndProc(ref m);
@@ -266,6 +294,27 @@ internal sealed class SurfaceForm : Form
     {
         Rectangle area = Screen.FromHandle(Handle).WorkingArea;
         return new Size(Math.Min(pixels.Width, area.Width), Math.Min(pixels.Height, area.Height));
+    }
+
+    /// <summary>
+    /// Shrinks the window to its screen's usable area if it no longer fits, and moves it back
+    /// inside. Not while the user drags it (a drag onto another monitor changes the DPI midway),
+    /// nor maximized or minimized, where Windows places it.
+    /// </summary>
+    private void KeepOnScreen()
+    {
+        if (_movingByHand || WindowState != FormWindowState.Normal)
+        {
+            return;
+        }
+
+        Rectangle area = Screen.FromHandle(Handle).WorkingArea;
+        Size size = FitToScreen(Size);
+        Bounds = new Rectangle(
+            Math.Clamp(Left, area.Left, area.Right - size.Width),
+            Math.Clamp(Top, area.Top, area.Bottom - size.Height),
+            size.Width,
+            size.Height);
     }
 
     private uint WindowDpi() => IsHandleCreated ? Win32.GetDpiForWindow(Handle) : (uint)DeviceDpi;

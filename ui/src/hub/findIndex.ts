@@ -36,7 +36,7 @@ export const findIndex: readonly FindEntry[] = [
     aliases: ["tone", "formal", "casual", "very casual", "excited", "exclamation", "lowercase", "contractions", "punctuation"],
   },
   { label: "Move an app to another kind", where: "Style", screen: "style", row: "move-apps", aliases: ["work chat", "personal chat", "email app", "add app"] },
-  { label: "Your name", where: "Style", screen: "style", row: "your-name", aliases: ["sign-off", "signature", "email name"] },
+  { label: "Set an app differently", where: "Style", screen: "style", row: "set-apart", aliases: ["profile", "profiles", "per-app", "one app", "app rules", "how i write here"] },
 ];
 
 function normalize(text: string): string {

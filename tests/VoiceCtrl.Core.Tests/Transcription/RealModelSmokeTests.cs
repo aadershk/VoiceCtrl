@@ -40,6 +40,50 @@ public class RealModelSmokeTests
         Assert.Contains("Chennai", text, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Whisper hears at most 30 s at once (ticket 09): a Dictation past that must keep its end.</summary>
+    [Fact]
+    public async Task AllLanguages_HearsAllOfADictationLongerThan30Seconds()
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+
+        byte[] clip = await File.ReadAllBytesAsync(ClipPath!);
+        (byte[] longClip, int repeats) = RepeatPastSeconds(clip, 50);
+        using var client = new LocalTranscriptionClient(BuildConfig(), modelSource: () => OfflineModels.AllLanguages, modelsRoot: ModelsRoot);
+
+        string? text = await client.TranscribeAsync(longClip);
+
+        Assert.NotNull(text);
+        int heard = text.Split("Chennai", StringSplitOptions.None).Length - 1;
+        Assert.Equal(repeats, heard);
+    }
+
+    /// <summary>The clip said over and over, a short pause between, until it lasts past <paramref name="seconds"/>.</summary>
+    private static (byte[] Wav, int Repeats) RepeatPastSeconds(byte[] wav, int seconds)
+    {
+        using var reader = new NAudio.Wave.WaveFileReader(new MemoryStream(wav));
+        byte[] once = new byte[reader.Length];
+        reader.ReadExactly(once);
+        byte[] pause = new byte[reader.WaveFormat.AverageBytesPerSecond / 2];
+
+        var output = new MemoryStream();
+        int repeats = 0;
+        using (var writer = new NAudio.Wave.WaveFileWriter(new NAudio.Utils.IgnoreDisposeStream(output), reader.WaveFormat))
+        {
+            while (writer.Length < (long)seconds * reader.WaveFormat.AverageBytesPerSecond)
+            {
+                writer.Write(once, 0, once.Length);
+                writer.Write(pause, 0, pause.Length);
+                repeats++;
+            }
+        }
+
+        // Read after the writer is disposed, which is when it fills in the header's lengths.
+        return (output.ToArray(), repeats);
+    }
+
     [Fact]
     public async Task SwitchingPacks_UnloadsTheOldModel_AndTheNewOneWorks()
     {
@@ -79,6 +123,5 @@ public class RealModelSmokeTests
         LocalModelVariant = OfflineModels.English.Directory,
         LocalNumThreads = 4,
         CompressUpload = false,
-        SpokenPunctuation = false,
     };
 }

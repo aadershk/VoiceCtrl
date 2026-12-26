@@ -22,21 +22,28 @@ public sealed class AdaptiveRewriteClient : IRewriteClient, IDisposable
     private readonly Func<bool> _isNetworkAvailable;
 
     /// <summary>The real thing: each provider's client chained by <paramref name="access"/>, the local
-    /// model through <paramref name="smartCleanup"/>, chosen by the live Mode.</summary>
+    /// model through <paramref name="smartCleanup"/>, chosen by the live Mode. Every client reads
+    /// <paramref name="savedRewrites"/> at each rewrite, so saying a Saved rewrite's name runs it.</summary>
     public static AdaptiveRewriteClient Create(
         AppConfig config,
         TranscriptionModeStore modeStore,
         Personalization.PersonalizationStore personalization,
         OnlineAccess access,
         IInstructionTranscriber instructions,
-        SmartCleanupService smartCleanup)
+        SmartCleanupService smartCleanup,
+        Func<IReadOnlyList<SavedRewrite>>? savedRewrites = null)
     {
         IRewriteClient ClientFor(OnlineProvider provider) => provider == OnlineProvider.Gemini
-            ? new GeminiRewriteClient(config, personalization, () => access.KeyFor(OnlineProvider.Gemini))
-            : new CompatibleRewriteClient(() => access.EndpointFor(provider), () => access.KeyFor(provider), instructions, personalization);
+            ? new GeminiRewriteClient(config, personalization, () => access.KeyFor(OnlineProvider.Gemini), savedRewrites: savedRewrites,
+                model: () => access.EndpointFor(OnlineProvider.Gemini).AudioModel)
+            : new CompatibleRewriteClient(
+                () => access.EndpointFor(provider), () => access.KeyFor(provider), instructions, personalization, savedRewrites: savedRewrites);
 
         return new AdaptiveRewriteClient(
-            () => modeStore.Current, new ChainedRewriteClient(access, ClientFor), new LocalRewriteClient(instructions, smartCleanup, personalization), access);
+            () => modeStore.Current,
+            new ChainedRewriteClient(access, ClientFor),
+            new LocalRewriteClient(instructions, smartCleanup, personalization, savedRewrites),
+            access);
     }
 
     /// <summary>Test seam: one online client standing for the chosen provider.</summary>
@@ -77,6 +84,9 @@ public sealed class AdaptiveRewriteClient : IRewriteClient, IDisposable
     public Task<string?> HearAsync(byte[] instructionAudio, CancellationToken cancellationToken) =>
         RouteAsync(client => client.HearAsync(instructionAudio, cancellationToken), cancellationToken);
 
+    public Task<RewriteOutcome> ApplyAsync(string instruction, string source, CancellationToken cancellationToken) =>
+        RouteAsync(client => client.ApplyAsync(instruction, source, cancellationToken), cancellationToken);
+
     /// <summary>Runs <paramref name="call"/> on the client the Mode calls for.</summary>
     private Task<T> RouteAsync<T>(Func<IRewriteClient, Task<T>> call, CancellationToken cancellationToken) =>
         _mode() switch
@@ -86,9 +96,17 @@ public sealed class AdaptiveRewriteClient : IRewriteClient, IDisposable
             _ => AutoAsync(call, cancellationToken),
         };
 
+    /// <summary>Only when the local model will do the rewrite: Offline, or Auto with no provider to ask.</summary>
+    public Task ReadAheadAsync(string source, CancellationToken cancellationToken) =>
+        _mode() == TranscriptionModePreference.Offline || (_mode() == TranscriptionModePreference.Auto && AutoGoesOffline())
+            ? _offline.ReadAheadAsync(source, cancellationToken)
+            : Task.CompletedTask;
+
+    private bool AutoGoesOffline() => !_access.HasAny || _access.Chain().All(_access.Health.IsUnavailableFor) || !_isNetworkAvailable();
+
     private async Task<T> AutoAsync<T>(Func<IRewriteClient, Task<T>> call, CancellationToken cancellationToken)
     {
-        if (!_access.HasAny || _access.Chain().All(_access.Health.IsRejectedFor) || !_isNetworkAvailable())
+        if (AutoGoesOffline())
         {
             return await call(_offline).ConfigureAwait(false);
         }

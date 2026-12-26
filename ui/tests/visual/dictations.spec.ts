@@ -88,3 +88,25 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page).toHaveScreenshot(`dictations-original-${theme}.png`);
   });
 }
+
+// 4.1 · 19: Polish made the newest, and "See what changed" opens its before and after under the
+// hero; an older row's link opens Smart cleanup's under that row.
+for (const theme of ["light", "dark"] as const) {
+  test(`dictations saved rewrite changes, ${theme}`, async ({ page }) => {
+    await openDictations(page, `theme=${theme}&rewrite=1&failed=0`);
+    await page.getByRole("region", { name: "Latest Dictation" }).getByRole("button", { name: "See what changed" }).click();
+    await expect(page.getByRole("region", { name: "What Polish changed" })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await expect(page).toHaveScreenshot(`dictations-changes-${theme}.png`);
+  });
+
+  test(`dictations row changes, ${theme}`, async ({ page }) => {
+    await openDictations(page, `theme=${theme}&original=1&failed=0`);
+    await page.getByRole("region", { name: "Today" }).getByRole("button", { name: "See what changed" }).click();
+    await expect(page.getByRole("region", { name: "What Smart cleanup changed" })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(300);
+    await expect(page).toHaveScreenshot(`dictations-row-changes-${theme}.png`);
+  });
+}

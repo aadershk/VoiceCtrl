@@ -38,10 +38,22 @@ internal static partial class SmartCleanupGuard
     private const int MaxRepairDistance = 2;
     private const int MinRepairLength = 5;
 
+    /// <summary>Letters the model may add to the end of an acronym the recogniser cut short ("SQ" to "SQL").</summary>
+    private const int MaxAcronymCompletion = 2;
+
+    /// <summary>Articles the light and standard levels let go ("a demo with the Salesforce" to "a demo
+    /// with Salesforce"), plus one for each list line, whose item may drop its own.</summary>
+    private const int MaxDroppedArticles = 2;
+
     private const double AggressiveMinRatio = 0.5;
     private const double AggressiveMaxRatio = 1.2;
 
     private static readonly HashSet<string> FunctionWords = ["a", "an", "the", "to", "of", "is", "are"];
+
+    private static readonly HashSet<string> Articles = ["a", "an", "the"];
+
+    /// <summary>How a model's own preamble opens ("Here's the cleaned text:", "Sure!"), in <see cref="Words"/>' form.</summary>
+    private static readonly string[][] PreambleOpenings = [["here", "is"], ["sure"]];
 
     private static readonly HashSet<string> Fillers =
         ["um", "uh", "erm", "er", "ah", "hmm", "like", "you", "know", "i", "mean", "so", "well", "basically", "actually", "just", "kind", "sort",
@@ -75,20 +87,29 @@ internal static partial class SmartCleanupGuard
             return GuardResult.Reject("empty output");
         }
 
-        string trimmed = output.TrimStart();
-        if (trimmed.Contains("```", StringComparison.Ordinal) ||
-            trimmed.StartsWith("here is", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("here's", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("sure", StringComparison.OrdinalIgnoreCase) && !raw.TrimStart().StartsWith("sure", StringComparison.OrdinalIgnoreCase))
+        List<string> rawWords = Words(raw);
+        List<string> outWords = Words(output);
+
+        // "Here's the agenda for Monday:" is no preamble when the speaker opened that way too (4.1 · 62).
+        if (output.Contains("```", StringComparison.Ordinal) ||
+            PreambleOpenings.Any(opening => StartsWith(outWords, opening) && !StartsWith(rawWords, opening)))
         {
             return GuardResult.Reject("preamble or code fence");
         }
 
-        List<string> rawWords = Words(raw);
-        List<string> outWords = Words(output);
         if (outWords.Count == 0)
         {
             return GuardResult.Reject("no words in output");
+        }
+
+        // A code symbol nobody said ("/include" for "the slash command" is fine only if "slash" was
+        // said and meant): more of it than the heard text holds, plus its names said aloud (ticket 31).
+        foreach (char symbol in SpokenSymbols.CodeCharacters)
+        {
+            if (output.Count(c => c == symbol) > raw.Count(c => c == symbol) + SpokenSymbols.NamesSaid(rawWords, symbol))
+            {
+                return GuardResult.Reject($"invented symbol '{symbol}'");
+            }
         }
 
         Dictionary<string, List<string>> heardAs = [];
@@ -115,6 +136,31 @@ internal static partial class SmartCleanupGuard
 
         // A retraction moves a word: "tell Daniel... actually tell Elena" becomes "tell Elena".
         bool retracted = deletions.Any(run => run.HasRetraction);
+
+        // Clean and Polished fix grammar (4.1 · 86): a word's form or a small grammar word may change.
+        bool grammar = cleanupLevel is CleanupLevels.Standard || aggressive;
+        List<string> dropped = deletions.SelectMany(run => run.Words).ToList();
+        int grammarEdits = 0;
+        int grammarAdded = 0;
+        int grammarDropped = 0;
+        HashSet<string> grammarDrops = [];
+        if (grammar)
+        {
+            // "In do I, I first write" losing "In do I" (DoWhy, misheard): three small words in a row are
+            // content, not a grammar slip, so a fix drops at most two together.
+            foreach (Run run in deletions.Where(run => run.Words.Count <= MaxGrammarRun))
+            {
+                for (int i = 0; i < run.Words.Count; i++)
+                {
+                    if (IsGrammarDeletion(run.Words[i], run.Start + i, rawWords, insertions, outWords, layoutOut))
+                    {
+                        grammarDrops.Add(run.Words[i]);
+                        grammarEdits++;
+                        grammarDropped += GrammarWords.Contains(run.Words[i]) ? 1 : 0;
+                    }
+                }
+            }
+        }
 
         // Insertions: everything the model put in that the speaker did not say.
         int functionInsertions = 0;
@@ -145,13 +191,27 @@ internal static partial class SmartCleanupGuard
                 continue;
             }
 
+            // "type script" written "TypeScript": the words said, as one. The dropped run is let go
+            // below for the same reason.
+            if (deletions.Any(run => run.Words.Count > 1 && string.Concat(run.Words) == word))
+            {
+                continue;
+            }
+
+            if (grammar && IsGrammarInsertion(word, dropped, outWords))
+            {
+                grammarEdits++;
+                grammarAdded += GrammarWords.Contains(word) ? 1 : 0;
+                continue;
+            }
+
             if (FunctionWords.Contains(word))
             {
                 functionInsertions++;
                 continue;
             }
 
-            if (!verbatim && TryRepair(word, deletions) is { } mended)
+            if (!verbatim && TryRepair(word, deletions, raw, output) is { } mended)
             {
                 repairs++;
                 repaired.Add(mended);
@@ -171,7 +231,20 @@ internal static partial class SmartCleanupGuard
             return GuardResult.Reject("too many reworded words");
         }
 
+        // "Ship it to the a today": small words a fix adds beyond the ones it swapped out stay as few
+        // as the function words Light may add.
+        if (grammarEdits > MaxGrammarEdits(rawWords.Count) || grammarAdded - grammarDropped > MaxInsertions)
+        {
+            return GuardResult.Reject("too many grammar changes");
+        }
+
         HashSet<string> keptOutput = outWords.ToHashSet(StringComparer.Ordinal);
+
+        if (!aggressive && !verbatim &&
+            deletions.Count(run => run.Words is [var only] && Articles.Contains(only)) > MaxDroppedArticles + ListLine().Count(output))
+        {
+            return GuardResult.Reject("too many dropped words");
+        }
 
         foreach (Run run in deletions)
         {
@@ -179,7 +252,7 @@ internal static partial class SmartCleanupGuard
             bool leadsIntoRetraction = deletions.Any(other =>
                 other.HasRetraction && other.Start >= run.Start + run.Words.Count && other.Start - (run.Start + run.Words.Count) <= LeadInWords);
             GuardResult verdict = JudgeDeletion(
-                run with { Words = judged, HasRetraction = run.HasRetraction || leadsIntoRetraction }, rawWords, keptOutput, numericOut || layoutOut, layoutOut, listOut, heardAs, outWords, verbatim, aggressive);
+                run with { Words = judged, HasRetraction = run.HasRetraction || leadsIntoRetraction }, rawWords, keptOutput, numericOut || layoutOut, layoutOut, listOut, heardAs, outWords, verbatim, aggressive, output, grammarDrops);
             if (!verdict.Accepted)
             {
                 return verdict;
@@ -201,7 +274,7 @@ internal static partial class SmartCleanupGuard
             {
                 string normalised = Normalise(token);
                 bool removedByRetraction = deletions.Any(run => run.HasRetraction && run.Words.Contains(normalised));
-                if (normalised.Length > 0 && !keptOutput.Contains(normalised) && !removedByRetraction && !repaired.Contains(normalised))
+                if (normalised.Length > 0 && !GluedIn(outWords, normalised) && !removedByRetraction && !repaired.Contains(normalised))
                 {
                     return GuardResult.Reject($"dropped '{token}'");
                 }
@@ -221,7 +294,9 @@ internal static partial class SmartCleanupGuard
         Dictionary<string, List<string>> heardAs,
         List<string> outWords,
         bool verbatim,
-        bool aggressive)
+        bool aggressive,
+        string output,
+        HashSet<string> grammarDrops)
     {
         if (run.Words.Count == 0)
         {
@@ -238,6 +313,14 @@ internal static partial class SmartCleanupGuard
         // layout. In a list, the "and" before its last item goes too ("and third send", "and keep"):
         // it joined that item, which is now a line of its own.
         if (layoutOut && run.Words.All(word => LayoutWords.Contains(word) || IsNumberWord(word) || (listOut && Conjunctions.Contains(word))))
+        {
+            return GuardResult.Accept;
+        }
+
+        // "slash research" -> "/research", "literal slash" -> "slash": a Spoken symbol's name gave way to
+        // its character, which holds at Word for word too. Not where the name was talked about ("the
+        // slash command"): there the word must stay (ticket 31).
+        if (IsSpokenSymbol(run, rawWords, output))
         {
             return GuardResult.Accept;
         }
@@ -266,7 +349,8 @@ internal static partial class SmartCleanupGuard
             return GuardResult.Accept;
         }
 
-        // Light and standard: fillers, repeats, a false start and a list's "and" that became a comma.
+        // Light and standard: fillers, repeats, a false start, a list's "and" that became a comma and
+        // a lone article (counted against a limit in Check).
         if (IsFalseStart(run, rawWords))
         {
             return GuardResult.Accept;
@@ -277,13 +361,36 @@ internal static partial class SmartCleanupGuard
             bool filler = (Fillers.Contains(word) || IsHedgeOf(word, run)) && run.Words.Count <= 4;
             bool repeat = keptOutput.Contains(word) && run.Words.Count <= 2 && IsAdjacentRepeat(run, rawWords);
             bool comma = Conjunctions.Contains(word) && keptOutput.Contains(word) && run.Words.Count == 1;
-            if (!filler && !repeat && !comma)
+            bool article = Articles.Contains(word) && run.Words.Count == 1;
+            bool grammarDrop = grammarDrops.Contains(word) && run.Words.Count <= MaxGrammarRun;
+            if (!filler && !repeat && !comma && !article && !grammarDrop)
             {
                 return GuardResult.Reject($"dropped '{word}'");
             }
         }
 
         return GuardResult.Accept;
+    }
+
+    /// <summary>A dropped run made only of Spoken symbol names, none of them right after "the", "a" or
+    /// the like, whose character the output now holds; or a lone "literal".</summary>
+    private static bool IsSpokenSymbol(Run run, List<string> rawWords, string output)
+    {
+        if (!run.Words.All(SpokenSymbols.TableWords.Contains))
+        {
+            return false;
+        }
+
+        for (int k = run.Start; k < run.Start + run.Words.Count; k++)
+        {
+            if (k > 0 && SpokenSymbols.Determiners.Contains(rawWords[k - 1]))
+            {
+                return false;
+            }
+        }
+
+        return run.Words.All(word => word == SpokenSymbols.Escape) ||
+               SpokenSymbols.CharactersFor(run.Words).Any(character => output.Contains(character, StringComparison.Ordinal));
     }
 
     /// <summary>The "of" in "kind of" and "sort of".</summary>
@@ -298,7 +405,12 @@ internal static partial class SmartCleanupGuard
         int before = run.Start - 1;
         int after = run.Start + run.Words.Count;
         string first = run.Words[0];
-        return (before >= 0 && rawWords[before] == first) || (after < rawWords.Count && rawWords[after] == first);
+        int count = run.Words.Count;
+
+        // "if the, if the server": the whole run said twice in a row.
+        bool twice = (run.Start >= count && rawWords.Skip(run.Start - count).Take(count).SequenceEqual(run.Words)) ||
+                     rawWords.Skip(after).Take(count).SequenceEqual(run.Words);
+        return twice || (before >= 0 && rawWords[before] == first) || (after < rawWords.Count && rawWords[after] == first);
     }
 
     /// <summary>"Most of it was m most of it made sense": a short run the speaker abandoned and
@@ -321,19 +433,55 @@ internal static partial class SmartCleanupGuard
     }
 
     /// <summary>A word the model wrote that is a letter or two off a word the speaker said and the
-    /// model dropped: the recogniser's slip, mended. Returns the dropped word, or null.</summary>
-    private static string? TryRepair(string word, List<Run> deletions)
+    /// model dropped: the recogniser's slip, mended. Or an acronym in capitals that ends a letter or
+    /// two past a capitalised one the model dropped ("SQ" to "SQL"): one the recogniser cut short,
+    /// completed. Returns the dropped word, or null.</summary>
+    private static string? TryRepair(string word, List<Run> deletions, string raw, string output)
     {
-        if (word.Length < MinRepairLength)
+        IEnumerable<string> dropped = deletions.SelectMany(run => run.Words);
+        if (word.Length >= MinRepairLength &&
+            dropped.FirstOrDefault(said => said.Length >= MinRepairLength && said != word && EditDistance(said, word) <= MaxRepairDistance &&
+                                           !IsSpellingVariant(said, word)) is { } mended)
+        {
+            return mended;
+        }
+
+        if (!Acronyms(output).Contains(word))
         {
             return null;
         }
 
-        return deletions
-            .SelectMany(run => run.Words)
-            .FirstOrDefault(dropped => dropped.Length >= MinRepairLength && dropped != word &&
-                                       EditDistance(dropped, word) <= MaxRepairDistance);
+        HashSet<string> rawAcronyms = Acronyms(raw);
+        return dropped.FirstOrDefault(said =>
+            rawAcronyms.Contains(said) && word.StartsWith(said, StringComparison.Ordinal) && word.Length - said.Length <= MaxAcronymCompletion);
     }
+
+    /// <summary>The words of <paramref name="text"/> written in capitals, two letters or more, lower-cased.</summary>
+    private static HashSet<string> Acronyms(string text) =>
+        AcronymPattern().Matches(text).Select(match => match.Value.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>True when <paramref name="glued"/> is one word of the output, or a few in a row run
+    /// together: "3:30" is the words "3" and "30", "I'll" is "i" and "will", "Jean-Luc" is "jean" and "luc".</summary>
+    private static bool GluedIn(List<string> outWords, string glued)
+    {
+        for (int start = 0; start < outWords.Count; start++)
+        {
+            string joined = string.Empty;
+            for (int k = start; k < outWords.Count && k - start < 4 && joined.Length < glued.Length; k++)
+            {
+                joined += outWords[k];
+                if (joined == glued)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsWith(List<string> words, string[] opening) =>
+        words.Count >= opening.Length && words.Take(opening.Length).SequenceEqual(opening, StringComparer.Ordinal);
 
     /// <summary>True when some word, or some run of up to three adjacent words, of the dropped span
     /// sounds like the Dictionary term (or like something it is "also heard as").</summary>
@@ -386,9 +534,10 @@ internal static partial class SmartCleanupGuard
         bool sentenceStart = true;
         foreach (string token in tokens)
         {
-            string letters = Regex.Replace(token, @"[^\p{L}\p{N}']", string.Empty);
+            string letters = Regex.Replace(token.Replace('’', '\''), @"[^\p{L}\p{N}']", string.Empty);
             bool isNumeric = letters.Any(char.IsDigit);
-            bool isCapitalised = letters.Length > 1 && char.IsUpper(letters[0]) && !sentenceStart && letters != "I";
+            // "I" and "I'll", "I'm": the pronoun, not a name.
+            bool isCapitalised = letters.Length > 1 && char.IsUpper(letters[0]) && !sentenceStart && !letters.StartsWith("I'", StringComparison.Ordinal);
             if (letters.Length > 0 && (isNumeric || isCapitalised))
             {
                 yield return letters;
@@ -402,7 +551,10 @@ internal static partial class SmartCleanupGuard
     internal static List<string> Words(string text)
     {
         string spelled = text.ToLowerInvariant().Replace('’', '\'');
-        spelled = spelled.Replace("won't", "will not").Replace("can't", "can not").Replace("cannot", "can not");
+
+        // "p.m." and "PM" are one word, however the rules or the model write it.
+        spelled = Meridiem().Replace(spelled, "${letter}m");
+        spelled = spelled.Replace("won't", "will not").Replace("can't", "can not").Replace("cannot", "can not").Replace("ain't", "is not");
         spelled = ContractionPattern().Replace(spelled, match => match.Value switch
         {
             "n't" => " not",
@@ -525,6 +677,12 @@ internal static partial class SmartCleanupGuard
 
     [GeneratedRegex(@"^\s*(?:\d+[.)]|[-*])\s", RegexOptions.Multiline)]
     private static partial Regex ListLine();
+
+    [GeneratedRegex(@"\b\p{Lu}{2,}\b")]
+    private static partial Regex AcronymPattern();
+
+    [GeneratedRegex(@"\b(?<letter>[ap])\.\s?m\b\.?")]
+    private static partial Regex Meridiem();
 
     private sealed record Run(int Start, List<string> Words, bool HasRetraction);
 }

@@ -23,6 +23,38 @@ public sealed class SetupFlowTests
     }
 
     [Theory]
+    [InlineData(SetupListening.Offline, true, true)]
+    [InlineData(SetupListening.Online, true, false)]
+    [InlineData(SetupListening.Offline, false, false)]
+    public void OfflineKeptWhereOnlineWasSuggested_IsTheAnswer_SoItIsNotSuggestedAgain(SetupListening listening, bool suggested, bool dismissed)
+    {
+        // 4.1 · 82: Setup suggests Online on a 2-core PC; keeping Offline there is a Not now.
+        SetupFlow.Finish(_settings, _secrets, new SetupChoices(listening, Key, StartWithWindows: false, OnlineSuggested: suggested));
+
+        Assert.Equal(dismissed, _settings.Current.Transcription.OnlineSuggestionDismissed);
+    }
+
+    [Fact]
+    public void OnlyATwoCorePcIsSuggestedOnline()
+    {
+        Assert.True(SetupFlow.SuggestsOnline(2));
+        Assert.False(SetupFlow.SuggestsOnline(4));
+    }
+
+    [Fact]
+    public void TheTry_SavesHowTheyListen_ButLeavesTheRestOfSetupForFinish()
+    {
+        // 4.1 · 25: Try it out runs a real Dictation before Open VoiceCtrl, so the mode and key go in first.
+        bool cleanupBefore = _settings.Current.Transcription.SmartCleanup;
+        SetupFlow.ApplyListening(_settings, _secrets, new SetupChoices(SetupListening.Online, Key, StartWithWindows: false, SmartCleanup: !cleanupBefore));
+
+        Assert.Equal(Key, _secrets.GeminiApiKey);
+        Assert.Equal(TranscriptionModePreference.Online, _settings.Current.Transcription.Mode);
+        Assert.Equal(cleanupBefore, _settings.Current.Transcription.SmartCleanup);
+        Assert.False(_settings.Current.App.SetupComplete);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
@@ -66,6 +98,28 @@ public sealed class SetupFlowTests
 
         Assert.Equal(expected, _settings.Current.Transcription.SmartCleanup);
     }
+
+    /// <summary>4.1 · 43: the Offline step's How polished is saved; As said needs no Smart cleanup
+    /// model, so none is downloaded.</summary>
+    [Theory]
+    [InlineData("verbatim", false)]
+    [InlineData("light", true)]
+    [InlineData("standard", true)]
+    [InlineData("aggressive", true)]
+    public void Finish_Offline_SavesHowPolished_AndAsSaidSkipsSmartCleanup(string level, bool smartCleanup)
+    {
+        SetupFlow.Finish(_settings, _secrets, new SetupChoices(SetupListening.Offline, null, StartWithWindows: true, CleanupLevel: level));
+
+        Assert.Equal(level, _settings.Current.Transcription.DefaultCleanup);
+        Assert.Equal(smartCleanup, _settings.Current.Transcription.SmartCleanup);
+    }
+
+    [Theory]
+    [InlineData(8, 3)]
+    [InlineData(4, 4)]
+    [InlineData(2, 4)]
+    public void CleanedSeconds_FewCoresIsAbout4_MoreCoresAbout3(int cores, int seconds) =>
+        Assert.Equal(seconds, SetupFlow.CleanedSeconds(cores));
 
     [Fact]
     public void Finish_KeepsTheOtherSettings()

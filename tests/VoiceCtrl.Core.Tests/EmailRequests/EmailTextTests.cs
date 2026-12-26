@@ -4,21 +4,17 @@ using VoiceCtrl.Core.Transcription;
 namespace VoiceCtrl.Core.Tests.EmailRequests;
 
 /// <summary>The email around the model's body (ticket 57): code sets the greeting and the sign-off,
-/// so the names in them are only ever the request's and the user's own.</summary>
+/// so the only name in them is the request's. No name follows the sign-off (4.1 · 45).</summary>
 public class EmailTextTests
 {
     private static readonly EmailRequest ToMark = new("Write an email to Mark thanking him.", "Mark");
 
     [Theory]
-    [InlineData(Style.Formal, "Dear Mark,\n\nThank you.\n\nKind regards,\nAlex Kim")]
-    [InlineData(Style.Casual, "Hi Mark,\n\nThank you.\n\nBest,\nAlex Kim")]
-    [InlineData(Style.VeryCasual, "Hey Mark,\n\nThank you.\n\nCheers,\nAlex Kim")]
-    public void TheEmail_IsGreetingBodySignOffAndName_InTheStylesWords(Style style, string expected) =>
-        Assert.Equal(expected, EmailText.Assemble("Thank you.", ToMark, style, "Alex Kim"));
-
-    [Fact]
-    public void NoYourName_SignsWithNoName() =>
-        Assert.Equal("Dear Mark,\n\nThank you.\n\nKind regards,", EmailText.Assemble("Thank you.", ToMark, Style.Formal, "  "));
+    [InlineData(Style.Formal, "Dear Mark,\n\nThank you.\n\nKind regards,")]
+    [InlineData(Style.Casual, "Hi Mark,\n\nThank you.\n\nBest,")]
+    [InlineData(Style.VeryCasual, "Hey Mark,\n\nThank you.\n\nCheers,")]
+    public void TheEmail_IsGreetingBodyAndSignOff_InTheStylesWords_WithNoNameUnderIt(Style style, string expected) =>
+        Assert.Equal(expected, EmailText.Assemble("Thank you.", ToMark, style));
 
     [Theory]
     [InlineData(null, Style.Formal, "Hello,")]
@@ -27,7 +23,7 @@ public class EmailTextTests
     [InlineData("everyone", Style.Formal, "Hello everyone,")]
     [InlineData("all", Style.Casual, "Hi all,")]
     public void TheGreeting_FollowsTheRecipient(string? recipient, Style style, string greeting) =>
-        Assert.StartsWith(greeting + "\n", EmailText.Assemble("Body.", new EmailRequest("Write an email.", recipient), style, ""));
+        Assert.StartsWith(greeting + "\n", EmailText.Assemble("Body.", new EmailRequest("Write an email.", recipient), style));
 
     [Fact]
     public void TheBody_LosesTheGreetingSignOffAndSubjectTheModelAddedAnyway() =>

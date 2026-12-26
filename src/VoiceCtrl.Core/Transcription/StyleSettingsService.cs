@@ -5,15 +5,13 @@ namespace VoiceCtrl.Core.Transcription;
 
 /// <summary>
 /// The Style screen's side of the settings (ticket 56): one group per kind of app with its Style,
-/// its apps and a live example in every Style, the user's name, and moving an app to another kind.
+/// its apps and a live example in every Style, and moving an app to another kind.
 /// The examples go through <see cref="PasteLayout"/> exactly as a Dictation would, so the screen
 /// shows what the engine really does.
 /// </summary>
 /// <param name="isOrdinaryWord">For Very casual's examples: whether a lower-case word is ordinary English.</param>
 public sealed class StyleSettingsService(SettingsStore settings, Func<string, bool> isOrdinaryWord)
 {
-    public const int MaxNameLength = 60;
-
     /// <summary>The groups in the screen's order. AI prompts and code come last and have no Style.</summary>
     public static IReadOnlyList<AppKind> Groups { get; } =
         [AppKind.PersonalChat, AppKind.WorkChat, AppKind.Email, AppKind.Document, AppKind.Other, AppKind.AiPrompt];
@@ -34,8 +32,7 @@ public sealed class StyleSettingsService(SettingsStore settings, Func<string, bo
     {
         StyleSettings styles = settings.Current.Style;
         return new StyleView(
-            Groups.Select(kind => new StyleGroup(kind, styles.For(kind), AppsIn(kind, styles.AppKinds), Examples(kind))).ToList(),
-            styles.YourName);
+            Groups.Select(kind => new StyleGroup(kind, styles.For(kind), AppsIn(kind, styles.AppKinds), Examples(kind))).ToList());
     }
 
     public StyleView SetStyle(AppKind kind, Style style)
@@ -45,14 +42,6 @@ public sealed class StyleSettingsService(SettingsStore settings, Func<string, bo
             settings.Update(current => current with { Style = current.Style.With(kind, style) });
         }
 
-        return View();
-    }
-
-    public StyleView SetName(string name)
-    {
-        string trimmed = string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        string kept = trimmed.Length > MaxNameLength ? trimmed[..MaxNameLength].TrimEnd() : trimmed;
-        settings.Update(current => current with { Style = current.Style with { YourName = kept } });
         return View();
     }
 

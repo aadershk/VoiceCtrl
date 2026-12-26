@@ -2,9 +2,9 @@ using VoiceCtrl.Core.Config;
 
 namespace VoiceCtrl.Core.Updates;
 
-/// <summary>The "Updated to" card's saved state: which version was installed, and when this app
-/// first started on it.</summary>
-public sealed record UpdateCardState(string Version, DateTimeOffset InstalledAt);
+/// <summary>The "Updated to" card's saved state: which version was installed, when this app first
+/// started on it, and the one line on what the update changed on this PC, if any (4.1 · 79).</summary>
+public sealed record UpdateCardState(string Version, DateTimeOffset InstalledAt, string? Note = null);
 
 /// <summary>
 /// When the Hub sidebar shows "Updated to {version}" (DESIGN §12, spec §9). The card appears
@@ -37,6 +37,14 @@ public static class UpdateCard
     /// <summary>The version the card announces, or null when there is no card to show.</summary>
     public static string? Visible(AppSection app, DateTimeOffset now) =>
         app.UpdateCard is { } card && now < card.InstalledAt + ShownFor ? card.Version : null;
+
+    /// <summary>The line the card shows, or null when there is no card or no line.</summary>
+    public static string? VisibleNote(AppSection app, DateTimeOffset now) =>
+        Visible(app, now) is null ? null : app.UpdateCard?.Note;
+
+    /// <summary>Gives the card <paramref name="note"/> when there is one; no card, no line.</summary>
+    public static AppSection WithNote(AppSection app, string note) =>
+        app.UpdateCard is { } card ? app with { UpdateCard = card with { Note = note } } : app;
 
     /// <summary>✕ or See what's new.</summary>
     public static AppSection Dismiss(AppSection app) => app with { UpdateCard = null };

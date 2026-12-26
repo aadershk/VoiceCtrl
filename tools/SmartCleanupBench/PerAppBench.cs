@@ -32,7 +32,7 @@ internal static partial class PerAppBench
             ? await RunOfflineAsync(cases, modelsRoot ?? throw new ArgumentException("--models is needed Offline"))
             : await RunOnlineAsync(cases, audioFolder, online ?? throw new ArgumentException("No Online provider"));
 
-        string report = Report(rows, audioFolder is null ? "Offline (Smart cleanup, Qwen3-4B)" : online!.Describe);
+        string report = Report(rows, audioFolder is null ? "Offline (Smart cleanup, Gemma 4 E2B)" : online!.Describe);
         Console.WriteLine(report);
         if (outPath is not null)
         {
@@ -45,9 +45,11 @@ internal static partial class PerAppBench
 
     private static async Task<List<PerAppRow>> RunOfflineAsync(List<PerAppCase> cases, string modelsRoot)
     {
-        SettingsStore settings = SettingsStore.InMemory(new UserSettings { Transcription = new TranscriptionSection { SmartCleanupTier = SmartCleanupTier.Better } });
+        SettingsStore settings = SettingsStore.InMemory(new UserSettings());
         var packs = new SmartCleanupPackManager(settings, modelsRoot, (_, _, _) => Task.CompletedTask, () => Task.CompletedTask, () => TimeSpan.Zero);
-        using var smartCleanup = new SmartCleanupService(settings, packs, 8);
+        // BENCH_THREADS mimics a smaller PC (4.1 · 81: a Typical laptop's 4 cores); 8 otherwise.
+        int threads = int.TryParse(Environment.GetEnvironmentVariable("BENCH_THREADS"), out int t) ? t : 8;
+        using var smartCleanup = new SmartCleanupService(settings, packs, threads);
         if (!smartCleanup.IsAvailable)
         {
             throw new InvalidOperationException($"No Smart cleanup pack under {modelsRoot}.");

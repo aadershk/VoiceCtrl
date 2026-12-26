@@ -91,20 +91,19 @@ describe("Style screen", () => {
     expect(card("Personal chat").getByRole("button", { name: /^Chrome:/ })).toBeTruthy();
   });
 
-  it("saves Your name when the field is left", async () => {
+  // 4.1 · 45: "Your name" was cut; emails end at the sign-off.
+  it("has no Your name field", async () => {
     await openStyle();
-    const field = screen.getByRole("textbox", { name: "Your name" }) as HTMLInputElement;
 
-    fireEvent.change(field, { target: { value: "  Alex  " } });
-    fireEvent.blur(field);
-    await settle();
-
-    expect(field.value).toBe("Alex");
+    expect(screen.queryByRole("textbox", { name: "Your name" })).toBeNull();
   });
 
-  it("is in Quick Find, Your name included", () => {
+  it("is in Quick Find, with setting one app differently, and no Your name", () => {
     expect(searchQuickFind("style")[0]?.label).toBe("Style");
     expect(searchQuickFind("excited")[0]?.screen).toBe("style");
-    expect(searchQuickFind("signature")[0]).toMatchObject({ label: "Your name", screen: "style", row: "your-name" });
+    expect(searchQuickFind("your name")).toEqual([]);
+    expect(searchQuickFind("set an app")[0]).toMatchObject({ label: "Set an app differently", screen: "style", row: "set-apart" });
+    // People who knew the Profiles screen still find where it went.
+    expect(searchQuickFind("profiles")[0]).toMatchObject({ screen: "style", row: "set-apart" });
   });
 });

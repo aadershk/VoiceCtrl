@@ -11,13 +11,16 @@ namespace VoiceCtrl.Core.Bridge;
 /// any event. Surfaces that need more get their own snapshot fields as their slices land.</summary>
 /// <param name="UpdatedTo">The Hub sidebar's "Updated to" card (DESIGN §12): the version it
 /// announces, or null for no card.</param>
+/// <param name="UpdateNote">The card's one line on what the update changed on this PC, in place of
+/// its usual hint; null for none (4.1 · 79).</param>
 public sealed record AppSnapshot(
     Theme Theme,
     ThemePreference ThemePreference,
     bool ReducedMotion,
     string Version,
     AppStatus Status,
-    string? UpdatedTo);
+    string? UpdatedTo,
+    string? UpdateNote = null);
 
 /// <summary>The handshake: a page's first message. The host answers with the full snapshot.</summary>
 [BridgeCommand("app.ready", Result = typeof(AppSnapshot))]

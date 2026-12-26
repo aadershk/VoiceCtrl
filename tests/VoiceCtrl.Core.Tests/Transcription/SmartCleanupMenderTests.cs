@@ -33,6 +33,20 @@ public class SmartCleanupMenderTests
         Assert.Equal([new WordMend("hole", "whole")], applied);
     }
 
+    /// <summary>4.1 · 80: after the release, Mend reads only the sentences that hold a suspect.</summary>
+    [Fact]
+    public void Request_ReadsOnlyTheSentencesWithASuspect()
+    {
+        const string text = "We flew to Eindhoven. Then we took the train to colonbon for a weekend. It was a long day.";
+        IReadOnlyList<string> unknown = SmartCleanupMender.UnknownWords(text, Vocabulary, []);
+
+        string user = SmartCleanupMender.Request(text, unknown).User;
+
+        Assert.Contains("Then we took the train to colonbon for a weekend.", user);
+        Assert.DoesNotContain("Eindhoven", user);
+        Assert.DoesNotContain("long day", user);
+    }
+
     [Fact]
     public void Parse_ReadsPairsAndIgnoresEverythingElse()
     {

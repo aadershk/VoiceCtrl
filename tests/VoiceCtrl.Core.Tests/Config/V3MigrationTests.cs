@@ -139,7 +139,7 @@ public sealed class V3MigrationTests : IDisposable
 
         HotkeySettings hotkeys = settings.Current.Dictation.Hotkeys;
         Assert.Equal(["Left Ctrl", "Left Win"], hotkeys.TriggerChips);
-        Assert.Equal(["Left Ctrl", "Left Shift"], hotkeys.RewriteChips);
+        Assert.Equal(["Left Win", "Left Alt"], hotkeys.RewriteChips);
     }
 
     [Fact]

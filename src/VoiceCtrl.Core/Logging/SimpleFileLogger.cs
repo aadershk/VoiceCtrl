@@ -19,6 +19,9 @@ public static class SimpleFileLogger
     // writes to, corrupting the exact evidence this file exists to provide.
     internal static string LogFilePath { get; set; } = UserDataPaths.Log;
 
+    // Two threads appending at once collide on the file, and the loser's line was silently lost (4.1 · 38).
+    private static readonly object Gate = new();
+
     public static void LogError(string context, Exception ex) =>
         Write($"ERROR [{context}] {ex.GetType().Name}: {ex.Message}");
 
@@ -35,7 +38,10 @@ public static class SimpleFileLogger
                 Directory.CreateDirectory(directory);
             }
 
-            File.AppendAllText(LogFilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+            lock (Gate)
+            {
+                File.AppendAllText(LogFilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+            }
         }
         catch (Exception)
         {

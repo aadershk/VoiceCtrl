@@ -22,8 +22,12 @@ export interface DictationsScenario {
   noOfflineModel?: boolean;
   /** Retries fail again. */
   retryFails?: boolean;
-  /** Smart cleanup edited the newest two, so they offer "Restore original". */
+  /** Smart cleanup edited the newest two, so they offer "See what changed" and "Restore original". */
   original?: boolean;
+  /** The newest is a Saved rewrite, "Polish" (4.1 · 19). */
+  rewrite?: boolean;
+  /** Nothing counted yet (an update from 4.0 with Dictations kept), so no stats strip. */
+  noStats?: boolean;
   /** How the host answers Paste Again. */
   paste?: "pasted" | "copied" | "failed" | "noWindow" | "busy";
 }
@@ -42,9 +46,16 @@ export function dictationsScenarioFromQuery(search: string): DictationsScenario 
   if (q.get("offlineModel") === "0") scenario.noOfflineModel = true;
   if (q.get("retryFails") === "1") scenario.retryFails = true;
   if (q.get("original") === "1") scenario.original = true;
+  if (q.get("rewrite") === "1") scenario.rewrite = true;
+  if (q.get("stats") === "0") scenario.noStats = true;
   const paste = q.get("paste");
   if (paste === "pasted" || paste === "copied" || paste === "failed" || paste === "noWindow" || paste === "busy") scenario.paste = paste;
   return scenario;
+}
+
+/** A Dictation as Smart cleanup left it alone. */
+function plain(id: string, text: string, atMs: number, app: string | null): DictationItem {
+  return { id, text, atMs, app, hasOriginal: false, original: null, isRewrite: false, rewriteName: null };
 }
 
 /** The board's Dictations, newest first, around `now`. */
@@ -52,20 +63,44 @@ export function sampleDictations(now: number): DictationItem[] {
   const day = new Date(now);
   const yesterdayAt = (h: number, m: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() - 1, h, m).getTime();
   return [
-    {
-      id: "d-outlook",
-      text: "Hi Maya, thanks for sending the draft over. I've gone through sections two and three and left comments on the forecasting part. Can we find thirty minutes on Thursday?",
-      atMs: now - 2 * MIN,
-      app: "Outlook",
-      hasOriginal: false,
-    },
-    { id: "d-notion", text: "Next step is to compare the load factor on the Amsterdam to Lisbon route before and after the schedule change.", atMs: now - 38 * MIN, app: "Notion", hasOriginal: false },
-    { id: "d-chrome", text: "Best noise cancelling headphones under two hundred euros", atMs: now - 63 * MIN, app: "Chrome", hasOriginal: false },
-    { id: "d-teams", text: "Can you move our one-to-one to Friday morning? Thursday is packed.", atMs: now - 80 * MIN, app: "Teams", hasOriginal: false },
-    { id: "d-whatsapp", text: "Running ten minutes late, save me a seat.", atMs: yesterdayAt(18, 5), app: "WhatsApp", hasOriginal: false },
-    { id: "d-vscode", text: "Add a docstring explaining why we clip the forecast at zero.", atMs: yesterdayAt(16, 30), app: "VS Code", hasOriginal: false },
-    { id: "d-word", text: "The results suggest that the effect is strongest on routes with a single competitor.", atMs: yesterdayAt(11, 2), app: "Word", hasOriginal: false },
+    plain(
+      "d-outlook",
+      "Hi Maya, thanks for sending the draft over. I've gone through sections two and three and left comments on the forecasting part. Can we find thirty minutes on Thursday?",
+      now - 2 * MIN,
+      "Outlook",
+    ),
+    plain("d-notion", "Next step is to compare the load factor on the Amsterdam to Lisbon route before and after the schedule change.", now - 38 * MIN, "Notion"),
+    plain("d-chrome", "Best noise cancelling headphones under two hundred euros", now - 63 * MIN, "Chrome"),
+    plain("d-teams", "Can you move our one-to-one to Friday morning? Thursday is packed.", now - 80 * MIN, "Teams"),
+    plain("d-whatsapp", "Running ten minutes late, save me a seat.", yesterdayAt(18, 5), "WhatsApp"),
+    plain("d-vscode", "Add a docstring explaining why we clip the forecast at zero.", yesterdayAt(16, 30), "VS Code"),
+    plain("d-word", "The results suggest that the effect is strongest on routes with a single competitor.", yesterdayAt(11, 2), "Word"),
   ];
+}
+
+/** What was said before Smart cleanup, for the newest two (`original=1`). */
+const ORIGINALS: Record<string, string> = {
+  "d-outlook":
+    "Hi Maya, um, thanks for sending the draft over. I've gone through, like, sections two and three and I left some comments on the forecasting part. Can we maybe find thirty minutes on Thursday?",
+  "d-notion": "So the next step is to compare the load factor on the Amsterdam to Lisbon route, before and after the the schedule change.",
+};
+
+/** The mockup's Saved rewrite (`rewrite=1`): Polish made the newest from this. */
+const POLISHED = {
+  before:
+    "Hi Maya, I went through the draft and I think sections two and three are fine, but the forecasting part needs some more work. Can we maybe find thirty minutes on Thursday to go through it?",
+  after:
+    "Hi Maya, I went through the draft. Sections two and three are fine, but the forecasting part needs more work. Can we find thirty minutes on Thursday to go through it?",
+};
+
+function withChanges(items: DictationItem[], scenario: DictationsScenario): DictationItem[] {
+  return items.map((d, i) => {
+    if (scenario.rewrite && i === 0) {
+      return { ...d, text: POLISHED.after, hasOriginal: true, original: POLISHED.before, isRewrite: true, rewriteName: "Polish" };
+    }
+    const original = scenario.original ? ORIGINALS[d.id] : undefined;
+    return original ? { ...d, hasOriginal: true, original } : d;
+  });
 }
 
 function sampleFailed(now: number, count: number, retrying: boolean, cancelled: boolean): FailedDictationItem[] {
@@ -85,10 +120,15 @@ export function installDictationsMock(host: MockHost, scenario: DictationsScenar
     dictations:
       scenario.dictations === "empty" || scenario.keep === "none"
         ? []
-        : sampleDictations(now).map((d, i) => ({ ...d, hasOriginal: scenario.original === true && i < 2 })),
+        : withChanges(sampleDictations(now), scenario),
     failed: sampleFailed(now, scenario.failed ?? 1, scenario.retrying ?? false, scenario.cancelled ?? false),
     canRetryOffline: !scenario.noOfflineModel,
     pasteAgainKeys: ["Ctrl", "Shift", "V"],
+    // 12,480 words at 148 a minute, counted for six weeks (4.1 · 24).
+    stats:
+      scenario.keep === "none" || scenario.dictations === "empty" || scenario.noStats
+        ? null
+        : { words: 12_480, spokenSeconds: 5_060, sinceMs: now - 42 * 24 * 60 * MIN },
   };
   const deleted = new Map<string, DictationItem>();
   const update = (patch: Partial<DictationsView>) => {
@@ -97,8 +137,15 @@ export function installDictationsMock(host: MockHost, scenario: DictationsScenar
   };
 
   host.handle("dictations.get", () => view);
+  // As the host does: the original becomes the text, and what made the change is forgotten.
   host.handle("dictations.restoreOriginal", ({ id }) => {
-    update({ dictations: view.dictations.map((d) => (d.id === id ? { ...d, hasOriginal: false } : d)) });
+    update({
+      dictations: view.dictations.map((d) =>
+        d.id === id && d.original !== null
+          ? { ...d, text: d.original, hasOriginal: false, original: null, isRewrite: false, rewriteName: null }
+          : d,
+      ),
+    });
     return null;
   });
 
@@ -131,7 +178,7 @@ export function installDictationsMock(host: MockHost, scenario: DictationsScenar
 
   host.handle("dictations.clearAll", () => {
     deleted.clear();
-    update({ dictations: [] });
+    update({ dictations: [], stats: null });
     return null;
   });
 
@@ -151,7 +198,7 @@ export function installDictationsMock(host: MockHost, scenario: DictationsScenar
           resolve({ outcome: "failed" });
           return;
         }
-        const recovered: DictationItem = { id: `d-${id}`, text: RECOVERED, atMs: Date.now(), app: failed.app, hasOriginal: false };
+        const recovered = plain(`d-${id}`, RECOVERED, Date.now(), failed.app);
         update({
           failed: view.failed.filter((f) => f.id !== id),
           dictations: view.keep === "none" ? view.dictations : [recovered, ...view.dictations],

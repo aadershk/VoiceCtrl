@@ -17,7 +17,15 @@ using VoiceCtrl.Core.Transcription;
 //   SmartCleanupBench --email <cases.json> [--models <packs root> [--speech <models root> --audio <wav folder>]
 //                     | --online <wav folder>] [--out <report.md>]   (Email request, ticket 57)
 
+//   SmartCleanupBench --symbols <cases.json> --audio <wav folder> (--speech <models root> | --online true) | --rescore <rows.json>
+//                     [--out <report.md>]                   (spoken-symbols baseline, ticket 30)
+
 Dictionary<string, string> options = ParseOptions(args);
+if (options.ContainsKey("symbols"))
+{
+    return await VoiceCtrl.Tools.SmartCleanupBench.SymbolsBench.RunAsync(options);
+}
+
 if (options.ContainsKey("email"))
 {
     return await VoiceCtrl.Tools.SmartCleanupBench.EmailBench.RunAsync(options);
@@ -58,6 +66,7 @@ if (!options.TryGetValue("server", out string? server) || !options.TryGetValue("
     return 2;
 }
 
+NoGate = options.ContainsKey("no-gate");
 int threads = options.TryGetValue("threads", out string? t) ? int.Parse(t) : 8;
 JsonSerializerOptions json = new() { PropertyNameCaseInsensitive = true };
 List<Case> cases = JsonSerializer.Deserialize<List<Case>>(File.ReadAllText(casesPath), json)!;
@@ -114,7 +123,8 @@ static async Task<Row> RunCaseAsync(LlamaServerModel llama, Case c)
             new PromptDefaults(c.Level, ToneAwareness: true, [], []))
         : new(c.Level, c.Tone, c.Formatting switch { "structured" => "bullet or numbered steps", "prose" => "continuous prose", _ => null }, null, c.Email);
 
-    bool gate = SmartCleanupGate.ShouldRun(c.Text, context);
+    // --no-gate true: ask the model for every case, to see what the gate's skips cost (4.1 · 86).
+    bool gate = NoGate || SmartCleanupGate.ShouldRun(c.Text, context);
     if (!gate)
     {
         return new Row(c.Id, c.Kind, c.Level, c.Text, c.Expected, Gate: false, Raw: null, Final: c.Text, Accepted: false, Reason: "gate", Ms: 0, Matches: Same(c.Text, c.Expected), Invented: 0);
@@ -127,7 +137,7 @@ static async Task<Row> RunCaseAsync(LlamaServerModel llama, Case c)
     long ms = timer.ElapsedMilliseconds;
 
     string answer = Regex.Replace(Regex.Replace(raw ?? string.Empty, @"<think>.*?</think>", "", RegexOptions.Singleline), @"</?transcript>", "").Trim();
-    answer = ListLeadIn.Restore(c.Text, answer);
+    answer = SmartCleanupGuard.KeepSpelling(c.Text, ListLeadIn.Restore(c.Text, answer));
     GuardResult verdict = SmartCleanupGuard.Check(c.Text, answer, c.Level, dictionary);
     string final = verdict.Accepted ? answer : c.Text;
     if (context.Chat != ChatLayout.None)
@@ -252,3 +262,8 @@ internal sealed class DictCase
 
 internal sealed record Row(
     string Id, string Kind, string Level, string Input, string? Expected, bool Gate, string? Raw, string Final, bool Accepted, string? Reason, long Ms, bool Matches, int Invented);
+
+partial class Program
+{
+    private static bool NoGate;
+}

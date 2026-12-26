@@ -8,7 +8,6 @@ import type { WordField } from "../personalizationCopy";
 import { screenById } from "../screens";
 import { ScreenHeader } from "./ScreenHeader";
 import { EmptyList, ImportExportMenu, ListHeading, NoMatch, matches, useImportExport } from "./PersonalList";
-import { SuggestionsCard } from "./SuggestionsCard";
 
 /** Which word the open editor is for: null for Add. */
 interface Editing {
@@ -23,8 +22,8 @@ export const SAVE_FAILED = "That couldn't be saved. Try again.";
 /**
  * Dictionary (research 10): Add word and "Import or export" in the header, the list with its
  * count and Filter, the inline editor (in place of the row, or on top for Add), Remove with
- * Undo, and the empty state. Above them, Dictionary Suggestions (slice 24): the Suggestions card,
- * or the Turn on card while the setting is off.
+ * Undo, and the empty state. A Learned word (4.1 · 22) carries a Learned mark and says how it was
+ * learned; it is removed like any other word.
  */
 export function DictionaryScreen() {
   const { bridge, toast } = useHub();
@@ -112,7 +111,6 @@ export function DictionaryScreen() {
           </>
         }
       />
-      <SuggestionsCard entries={entries} onEntries={setEntries} />
       {editing?.original === null && editor}
       {entries && entries.length > 0 && (
         <section className="hub-list" aria-label="Your words">
@@ -124,8 +122,17 @@ export function DictionaryScreen() {
                   editor
                 ) : (
                   <ListRow
-                    primary={entry.word}
-                    meta={wordMeta(entry.alsoHeardAs)}
+                    primary={
+                      entry.learned ? (
+                        <>
+                          {entry.word}
+                          <span className="vc-badge hub-learned">Learned</span>
+                        </>
+                      ) : (
+                        entry.word
+                      )
+                    }
+                    meta={wordMeta(entry.alsoHeardAs, entry.learned)}
                     actions={
                       <>
                         <IconButton

@@ -10,8 +10,9 @@ public enum Style
     Excited,
 }
 
-/// <summary>The Style each kind of app gets, the user's name for sign-offs, and the apps the user
-/// moved to another kind. Kept in settings.json; a fresh install gets the defaults below.</summary>
+/// <summary>The Style each kind of app gets and the apps the user moved to another kind. Kept in
+/// settings.json; a fresh install gets the defaults below. A "yourName" saved by 4.0 or 4.1 before
+/// 4.1 · 45 is ignored on load: emails now end at the sign-off.</summary>
 public sealed record StyleSettings
 {
     public Style PersonalChat { get; init; } = Style.Casual;
@@ -23,10 +24,6 @@ public sealed record StyleSettings
     public Style Document { get; init; } = Style.Formal;
 
     public Style Other { get; init; } = Style.Formal;
-
-    /// <summary>Used only to sign an email VoiceCtrl writes from a spoken request (ticket 57).
-    /// Empty: the sign-off has no name.</summary>
-    public string YourName { get; init; } = string.Empty;
 
     /// <summary>An app the user moved to another kind, by its name on the Style screen ("Discord")
     /// or, for an app VoiceCtrl doesn't list, its process name.</summary>

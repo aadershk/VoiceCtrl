@@ -6,6 +6,7 @@ namespace VoiceCtrl.Core.Hotkey;
 /// The Paste Again key combination, kept in the settings store's dictation section. Unlike the
 /// Hotkey and Trigger Key it is an ordinary shortcut, so the host registers it with Windows'
 /// <c>RegisterHotKey</c>, which also tells us when another app already owns it (spec §12).
+/// A Saved rewrite's key is the same kind of chord and uses this record too (4.1 · 19).
 /// </summary>
 public sealed record PasteAgainKey
 {
@@ -55,4 +56,13 @@ public sealed record PasteAgainKey
 
     public bool SameChord(PasteAgainKey other) =>
         KeyVk == other.KeyVk && ModifierFlags == other.ModifierFlags;
+
+    /// <summary>Whether holding <paramref name="vks"/> together is this chord: its modifiers, on
+    /// either side of the keyboard, and its one key. Compares it with the held Trigger and Rewrite keys.</summary>
+    public bool IsHeldAs(IReadOnlyCollection<int> vks)
+    {
+        int[] keys = [.. vks.Where(vk => !KeyNames.IsModifier(vk))];
+        HashSet<string> held = [.. vks.Select(KeyNames.ModifierName).OfType<string>()];
+        return keys.Length == 1 && keys[0] == KeyVk && held.SetEquals(Modifiers);
+    }
 }

@@ -26,7 +26,7 @@ export interface ApiKeyControlProps {
 }
 
 /**
- * An API key row (research 10 Settings): the Gemini key, and the TypeSafe key of Word suggestions.
+ * An API key row (research 10 Settings): an Online provider's key.
  * Saved: the masked key with what is known of it (Works, Saved, or that the service refused it) and
  * Change or Remove. Editing: a password field, Save and Cancel; Save checks the key with the service
  * first, so a typo never replaces a working key. The sentence about a refused key is the row's

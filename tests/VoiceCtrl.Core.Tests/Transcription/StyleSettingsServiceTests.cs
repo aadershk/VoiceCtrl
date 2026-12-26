@@ -31,7 +31,6 @@ public class StyleSettingsServiceTests
         Assert.Equal(Style.Formal, Group(view, AppKind.Document).Style);
         Assert.Equal(Style.Formal, Group(view, AppKind.Other).Style);
         Assert.Null(Group(view, AppKind.AiPrompt).Style);
-        Assert.Equal(string.Empty, view.YourName);
     }
 
     [Fact]
@@ -126,13 +125,23 @@ public class StyleSettingsServiceTests
     }
 
     [Fact]
-    public void YourName_IsTrimmedAndKept()
+    public void ASavedYourName_StillLoads_AndTheRestOfTheStyleSectionIsKept()
     {
-        StyleSettingsService service = Service(out SettingsStore store);
+        // "Your name" was cut in 4.1 · 45; a settings file from before must load as it did.
+        string path = Path.Combine(Path.GetTempPath(), $"voicectrl-style-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, """{ "style": { "email": "casual", "yourName": "Sam", "appKinds": { "Slack": "personalChat" } } }""");
 
-        Assert.Equal("Aadersh Kalyan", service.SetName("  Aadersh   Kalyan ").YourName);
-        Assert.Equal("Aadersh Kalyan", store.Current.Style.YourName);
-        Assert.Equal(StyleSettingsService.MaxNameLength, service.SetName(new string('a', 100)).YourName.Length);
+            StyleSettings loaded = SettingsStore.Open(path, () => new UserSettings()).Current.Style;
+
+            Assert.Equal(Style.Casual, loaded.Email);
+            Assert.Equal(AppKind.PersonalChat, loaded.AppKinds["Slack"]);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Fact]
@@ -145,13 +154,11 @@ public class StyleSettingsServiceTests
             var service = new StyleSettingsService(store, Ordinary.Contains);
             service.SetStyle(AppKind.Email, Style.VeryCasual);
             service.MoveApp("Slack", AppKind.PersonalChat);
-            service.SetName("Sam");
 
             StyleSettings reread = SettingsStore.Open(path, () => new UserSettings()).Current.Style;
 
             Assert.Equal(Style.VeryCasual, reread.Email);
             Assert.Equal(AppKind.PersonalChat, reread.AppKinds["Slack"]);
-            Assert.Equal("Sam", reread.YourName);
             Assert.Contains("\"veryCasual\"", File.ReadAllText(path));
         }
         finally

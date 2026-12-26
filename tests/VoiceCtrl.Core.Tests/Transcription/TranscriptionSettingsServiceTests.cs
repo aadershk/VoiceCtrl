@@ -21,22 +21,43 @@ public sealed class TranscriptionSettingsServiceTests : IDisposable
     private KeyValidation _answer = KeyValidation.Valid;
     private readonly TranscriptionSettingsService _service;
     private readonly List<string> _smartDownloads = [];
+    private readonly List<string> _packDownloads = [];
     private int _changes;
 
     public TranscriptionSettingsServiceTests()
     {
-        var packs = new OfflinePackManager(_settings, _root, (_, _, _) => Task.CompletedTask, () => Task.CompletedTask, () => TimeSpan.Zero);
+        _service = NewService();
+        _service.Changed += () => _changes++;
+    }
+
+    private TranscriptionSettingsService NewService(int physicalCores = 8)
+    {
+        var packs = new OfflinePackManager(_settings, _root, (model, _, _) =>
+        {
+            _packDownloads.Add(model.Directory);
+            return Task.CompletedTask;
+        }, () => Task.CompletedTask, () => TimeSpan.Zero);
         var smartPacks = new SmartCleanupPackManager(_settings, _root, (model, _, _) =>
         {
             _smartDownloads.Add(model.Directory);
             return Task.CompletedTask;
         }, () => Task.CompletedTask, () => TimeSpan.Zero);
-        _service = new TranscriptionSettingsService(_settings, _secrets, _health, packs, smartPacks, (_, key, _) =>
+        return new TranscriptionSettingsService(_settings, _secrets, _health, packs, smartPacks, (_, key, _) =>
         {
             _validated.Add(key);
             return Task.FromResult(new KeyCheckOutcome(_answer));
-        });
-        _service.Changed += () => _changes++;
+        }, physicalCores: physicalCores);
+    }
+
+    /// <summary>A Smart cleanup model's files, as a finished download leaves them.</summary>
+    private void Install(OfflineModel model)
+    {
+        string folder = model.PathUnder(_root);
+        Directory.CreateDirectory(folder);
+        foreach (OfflineModelFile file in model.Files)
+        {
+            File.WriteAllBytes(Path.Combine(folder, file.Local), [1]);
+        }
     }
 
     [Fact]
@@ -54,15 +75,14 @@ public sealed class TranscriptionSettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public void ByDefault_SmartCleanupIsOnWithTheBetterModelAndNothingDownloaded()
+    public void ByDefault_SmartCleanupIsOnWithNothingDownloaded()
     {
         TranscriptionSettingsView view = _service.View();
 
         Assert.True(view.SmartCleanup);
-        Assert.Equal(SmartCleanupTier.Better, view.SmartCleanupTier);
-        Assert.Null(view.SmartCleanupInstalled);
-        Assert.Null(view.SmartCleanupDownloading);
-        Assert.Equal([SmartCleanupTier.Standard, SmartCleanupTier.Better], view.SmartCleanupPacks.Select(p => p.Tier));
+        Assert.False(view.SmartCleanupInstalled);
+        Assert.False(view.SmartCleanupDownloading);
+        Assert.Equal(SmartCleanupPacks.Standard.ApproxBytes, view.SmartCleanupBytes);
     }
 
     [Fact]
@@ -75,14 +95,98 @@ public sealed class TranscriptionSettingsServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SwitchingSmartCleanupOn_WithNoModelOnDisk_DownloadsTheChosenOne()
+    public async Task SwitchingSmartCleanupOn_WithNoModelOnDisk_DownloadsStandard()
     {
         await _service.SetSmartCleanup(false);
 
         await _service.SetSmartCleanup(true);
 
         Assert.True(_settings.Current.Transcription.SmartCleanup);
-        Assert.Equal(["llm-qwen3-4b"], _smartDownloads);
+        Assert.Equal(["llm-gemma4-e2b"], _smartDownloads);
+    }
+
+    [Fact]
+    public async Task TryAgain_DownloadsStandard()
+    {
+        await _service.RetrySmartCleanupDownload();
+
+        Assert.Equal(["llm-gemma4-e2b"], _smartDownloads);
+    }
+
+    /// <summary>4.1 · 79: Settings offers no model choice; a retired model shows as the one that runs.</summary>
+    [Fact]
+    public void ARetiredModel_CountsAsInstalled_WithNothingOffered()
+    {
+        Install(SmartCleanupPacks.LegacyStandard);
+
+        TranscriptionSettingsView view = _service.View();
+
+        Assert.True(view.SmartCleanupInstalled);
+        Assert.True(view.SmartCleanupRetired);
+    }
+
+    [Fact]
+    public void A4_0EnglishModel_IsOfferedTheNewOne_WithItsDownloadSize()
+    {
+        Install(OfflineModels.LegacyEnglish);
+
+        Assert.Equal(new SpeechModelOffer(OfflinePack.None, OfflineModels.English.ApproxBytes), _service.View().SpeechModelOffer);
+    }
+
+    [Fact]
+    public void A4_1Install_IsOfferedNoSpeechModel()
+    {
+        Assert.Null(_service.View().SpeechModelOffer);
+
+        Install(OfflineModels.English);
+        Assert.Null(_service.View().SpeechModelOffer);
+    }
+
+    [Fact]
+    public void A4_0EuropeanPack_IsOfferedUltra()
+    {
+        _settings.Update(s => s with { Transcription = s.Transcription with { OfflinePack = OfflinePack.European } });
+        Install(OfflineModels.LegacyEuropean);
+
+        Assert.Equal(new SpeechModelOffer(OfflinePack.European, OfflineModels.European.ApproxBytes), _service.View().SpeechModelOffer);
+    }
+
+    [Fact]
+    public void NotNow_HidesTheSpeechModelOffer_UntilTheNextStart()
+    {
+        Install(OfflineModels.LegacyEnglish);
+        int before = _changes;
+
+        _service.DismissSpeechModelOffer();
+
+        Assert.Null(_service.View().SpeechModelOffer);
+        Assert.True(_changes > before, "the page hears that the offer went");
+        Assert.NotNull(NewService().View().SpeechModelOffer);
+        Assert.Empty(_packDownloads);
+    }
+
+    [Fact]
+    public async Task AcceptingTheSpeechModelOffer_DownloadsTheNewModel()
+    {
+        Install(OfflineModels.LegacyEnglish);
+
+        await _service.AcceptSpeechModelOffer();
+
+        Assert.Equal([OfflineModels.English.Directory], _packDownloads);
+    }
+
+    [Fact]
+    public void TheRowSays_WhenLongDictationsGetTheLighterCleanupOnThisPc()
+    {
+        Install(SmartCleanupPacks.Better);
+        Assert.False(_service.View().SmartCleanupLighterLong);
+
+        _settings.Update(s => s with
+        {
+            Transcription = s.Transcription with { SmartCleanupSpeed = new CleanupSpeed(SmartCleanupPacks.Better.Directory, 55, 7.5) },
+        });
+
+        Assert.True(_service.View().SmartCleanupLighterLong);
     }
 
     [Fact]
@@ -132,9 +236,75 @@ public sealed class TranscriptionSettingsServiceTests : IDisposable
     {
         _service.SetDefaultCleanup("light");
 
-        Assert.Throws<ArgumentException>(() => _service.SetDefaultCleanup("Thorough"));
+        // Thrown at once, not in the task: the bridge turns it into bad_args before anything runs.
+        Assert.IsType<ArgumentException>(Record.Exception(() => { _service.SetDefaultCleanup("Thorough"); }));
         Assert.Equal("light", _settings.Current.Transcription.DefaultCleanup);
     }
+
+    [Theory]
+    [InlineData(TranscriptionModePreference.Auto)]
+    [InlineData(TranscriptionModePreference.Offline)]
+    public async Task AsSaid_TurnsSmartCleanupOff_WhereThisPcCleansUp(TranscriptionModePreference mode)
+    {
+        _service.SetMode(mode);
+        Install(SmartCleanupPacks.Better);
+
+        await _service.SetDefaultCleanup("verbatim");
+
+        Assert.False(_settings.Current.Transcription.SmartCleanup);
+        Assert.Empty(_smartDownloads);
+    }
+
+    [Fact]
+    public async Task ALevelThatTidies_TurnsSmartCleanupBackOn_WhenTheModelIsOnDisk()
+    {
+        Install(SmartCleanupPacks.Better);
+        await _service.SetDefaultCleanup("verbatim");
+
+        await _service.SetDefaultCleanup("aggressive");
+
+        Assert.True(_settings.Current.Transcription.SmartCleanup);
+        Assert.Empty(_smartDownloads);
+    }
+
+    [Fact]
+    public async Task ALevelThatTidies_WithNoModel_ChangesOnlyTheLevel_UntilTheDownloadIsAgreed()
+    {
+        await _service.SetDefaultCleanup("verbatim");
+
+        await _service.SetDefaultCleanup("light");
+
+        Assert.Equal("light", _settings.Current.Transcription.DefaultCleanup);
+        Assert.False(_settings.Current.Transcription.SmartCleanup);
+        Assert.Empty(_smartDownloads);
+
+        await _service.SetDefaultCleanup("light", download: true);
+
+        Assert.True(_settings.Current.Transcription.SmartCleanup);
+        Assert.Equal(["llm-gemma4-e2b"], _smartDownloads);
+    }
+
+    [Fact]
+    public async Task InOnlineMode_TheLevelNeverTouchesSmartCleanup()
+    {
+        _service.SetMode(TranscriptionModePreference.Online);
+        Install(SmartCleanupPacks.Better);
+
+        await _service.SetDefaultCleanup("verbatim");
+        Assert.True(_settings.Current.Transcription.SmartCleanup);
+
+        await _service.SetSmartCleanup(false);
+        await _service.SetDefaultCleanup("standard", download: true);
+
+        Assert.False(_settings.Current.Transcription.SmartCleanup);
+        Assert.Empty(_smartDownloads);
+    }
+
+    [Theory]
+    [InlineData(8, 3)]
+    [InlineData(4, 4)]
+    public void TheView_SaysHowLongATidiedDictationTakesOnThisPc(int cores, int seconds) =>
+        Assert.Equal(seconds, NewService(physicalCores: cores).View().CleanedSeconds);
 
     [Fact]
     public async Task AKeyGeminiAccepts_IsSaved_AndTheRowSaysItWorks()

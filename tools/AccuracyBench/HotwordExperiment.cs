@@ -26,7 +26,7 @@ public static class HotwordExperiment
     /// <param name="repeats">How many times each clip is decoded (beam search is judged on repeats).</param>
     public static int Run(ScriptSet set, string pipeline, double score, string mode, bool corrector, int repeats)
     {
-        OfflineModel model = pipeline == "parakeet-v3" ? OfflineModels.European : OfflineModels.English;
+        OfflineModel model = pipeline == "parakeet-v3" ? OfflineModels.LegacyEuropean : OfflineModels.LegacyEnglish;
         string installed = model.PathUnder(UserDataPaths.Models);
         string modelDirectory = Directory.Exists(installed)
             ? installed
@@ -78,7 +78,7 @@ public static class HotwordExperiment
         int empty = 0, yeah = 0, decodes = 0;
         foreach (TestScript script in set.Scripts.Where(s => File.Exists(set.AudioPath(s))))
         {
-            float[] samples = SpeechConditioner.Condition(ReadSamples(set.AudioPath(script)), SpeechConditioning.TrimSilence);
+            float[] samples = SpeechConditioner.Condition(ReadSamples(set.AudioPath(script)), SpeechConditioner.AppDefault);
             var variants = new HashSet<string>();
             for (int i = 0; i < repeats; i++)
             {
@@ -96,7 +96,7 @@ public static class HotwordExperiment
 
                 if (i == 0)
                 {
-                    string text = OfflineTextPostProcessor.Clean(raw, false);
+                    string text = OfflineTextPostProcessor.Clean(raw);
                     if (corrector) { text = DictionaryCorrector.Apply(text, personalization.Dictionary); }
                     clips.Add(new ClipResult(script.Id, raw.Length == 0 ? null : text, timer.Elapsed.TotalMilliseconds, samples.Length / 16000.0, null));
                 }

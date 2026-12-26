@@ -6,9 +6,11 @@
 import type { MockHost } from "../bridge/mock";
 import { installSettingsMock, settingsScenarioFromQuery } from "../hub/mockSettings";
 import type { ModelDownloadStatus, SetupKeyCheck, SetupSnapshot } from "../bridge/contracts.g";
+import { TRY_LINE } from "./TryStep";
 
 const MiB = 1024 * 1024;
-export const MOCK_TOTAL_BYTES = 700 * MiB;
+/** The English model, Parakeet Unified (4.1 · 35): 632 MB as Windows writes it. */
+export const MOCK_TOTAL_BYTES = 663_043_117;
 
 export interface SetupScenario {
   /** What `setup.checkKey` answers. Default: a key of 20 or more characters works (as on the board). */
@@ -23,6 +25,10 @@ export interface SetupScenario {
   startWithWindows?: boolean;
   /** How long the key check takes, in ms. */
   checkDelay?: number;
+  /** Try it out (4.1 · 25): "auto" types the line soon after the try starts, as a Dictation would. */
+  tried?: "auto";
+  /** A 2-core PC: the Online card is suggested (4.1 · 82). */
+  slowPc?: boolean;
 }
 
 /** Reads a scenario from the page URL, e.g. `setup.html?key=didNotWork&download=fail:322`. */
@@ -39,6 +45,8 @@ export function scenarioFromQuery(search: string): SetupScenario {
   if (hotkey) scenario.hotkey = hotkey;
   const delay = q.get("checkDelay");
   if (delay) scenario.checkDelay = Number(delay);
+  if (q.get("tried") === "auto") scenario.tried = "auto";
+  if (q.get("slowPc") === "1") scenario.slowPc = true;
   return scenario;
 }
 
@@ -64,6 +72,9 @@ export function installSetupMock(host: MockHost, scenario: SetupScenario = {}): 
     hotkey: scenario.hotkey ?? "Ctrl",
     startWithWindows: scenario.startWithWindows ?? true,
     model: status,
+    cleanupBytes: 3_126_137_190,
+    cleanedSeconds: 4,
+    suggestOnline: scenario.slowPc ?? false,
   };
 
   // The hotkey step changes keys through the same host commands Settings uses.
@@ -78,7 +89,7 @@ export function installSetupMock(host: MockHost, scenario: SetupScenario = {}): 
 
   host.handle("setup.downloadModel", () => {
     if (status.state === "downloading" || status.state === "done") return null;
-    // 10 MiB/s, so "312 of 700 MB" reads "about 40 s left".
+    // 10 MiB/s, so "312 of 632 MB" reads "about 30 s left".
     const rate = 10 * MiB;
     const holding = mode === "hold" || (mode === "fail" && !failedOnce);
     if (holding && stopAt !== null) {
@@ -108,6 +119,13 @@ export function installSetupMock(host: MockHost, scenario: SetupScenario = {}): 
     if (status.state === "downloading") set({ ...status, state: "idle", bytesPerSecond: 0 });
     return null;
   });
+
+  host.handle("setup.startTry", () => {
+    if (scenario.tried === "auto") setTimeout(() => host.emit("setup.tried", { text: TRY_LINE }), 400);
+    return null;
+  });
+
+  host.handle("setup.stopTry", () => null);
 
   host.handle("setup.finish", () => null);
 }

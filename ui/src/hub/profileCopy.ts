@@ -1,64 +1,122 @@
 /**
- * The Profiles screen's words (research 10 "Profiles"), kept apart from the screen so the tests can
- * pin them. The stored names are Core's: formatting structured, prose, paragraphs or none; cleanup
- * default, verbatim, light, standard or aggressive.
+ * The words for an app set differently on the Style screen (a Profile; 4.1 · 45), kept apart from
+ * the screen so the tests can pin them. Plain words only: the stored names are Core's (formatting
+ * structured, prose, paragraphs or none plus Email Layout; cleanup default, verbatim, light,
+ * standard or aggressive), and the screen never shows them.
  */
 import type { AppKind, ProfileEditError, ProfileEntry } from "../bridge/contracts.g";
 import type { Option } from "../design/components";
 import { KIND_LABELS, STYLE_OPTIONS, styleLabel } from "./styleCopy";
 
-export const FORMATTING_OPTIONS: readonly Option<string>[] = [
-  { value: "structured", label: "Structured" },
-  { value: "prose", label: "Prose" },
-  { value: "paragraphs", label: "Paragraphs" },
-  { value: "none", label: "None" },
-];
-
 export const CLEANUP_OPTIONS: readonly Option<string>[] = [
-  { value: "default", label: "Default" },
-  { value: "verbatim", label: "Word for word" },
+  { value: "default", label: "Same as Settings" },
+  { value: "verbatim", label: "As said" },
   { value: "light", label: "Light" },
-  { value: "standard", label: "Standard" },
-  { value: "aggressive", label: "Thorough" },
+  { value: "standard", label: "Clean" },
+  { value: "aggressive", label: "Polished" },
 ];
 
-const FORMATTING_SUMMARY: Record<string, string> = { structured: "Structured", prose: "Prose", paragraphs: "Paragraphs", none: "No formatting" };
-
-/** "Standard" for a stored level, as Settings labels it. */
+/** "Clean" for a stored level, as Settings' How polished names it. */
 export function cleanupLabel(level: string): string {
-  return CLEANUP_OPTIONS.find((o) => o.value === level)?.label ?? "Standard";
+  return CLEANUP_OPTIONS.find((o) => o.value === level && o.value !== "default")?.label ?? "Clean";
 }
 
-/** The Style choice (ticket 56): "Same as Work chat" (stored empty), then the four Styles. */
+/** The Style choice: "Same as Work chat" (stored empty), then the four Styles. */
 export function styleOptions(kind: AppKind): Option<string>[] {
   return [{ value: "", label: `Same as ${KIND_LABELS[kind]}` }, ...STYLE_OPTIONS];
+}
+
+/** How the text is laid out: Email Layout and the four formattings, as one choice. */
+export type Layout = "email" | "document" | "chat" | "aiPrompt" | "plain";
+
+export const LAYOUT_OPTIONS: readonly Option<Layout>[] = [
+  { value: "email", label: "Email" },
+  { value: "document", label: "Document" },
+  { value: "chat", label: "Chat" },
+  { value: "aiPrompt", label: "AI prompt" },
+  { value: "plain", label: "Plain" },
+];
+
+const LAYOUT_NAMES: Record<Layout, string> = {
+  email: "an email",
+  document: "a document",
+  chat: "a chat message",
+  aiPrompt: "an AI prompt",
+  plain: "plain text",
+};
+
+const LAYOUT_DETAIL: Record<Layout, string> = {
+  email: "greeting, paragraphs, sign-off",
+  document: "paragraphs, and a heading when you say one",
+  chat: "sentences in a paragraph, never a line each",
+  aiPrompt: "lists wherever you list things",
+  plain: "no layout added",
+};
+
+const FORMATTING_LAYOUT: Record<string, Layout> = { structured: "aiPrompt", prose: "chat", paragraphs: "document", none: "plain" };
+const LAYOUT_FORMATTING: Record<Exclude<Layout, "email">, string> = { aiPrompt: "structured", chat: "prose", document: "paragraphs", plain: "none" };
+
+/** The layout a Profile gives its app. Email Layout wins over the formatting, as in Core's prompt. */
+export function layoutOf(profile: Pick<ProfileEntry, "formatting" | "emailLayout">): Layout {
+  return profile.emailLayout ? "email" : (FORMATTING_LAYOUT[profile.formatting] ?? "plain");
+}
+
+/** The stored fields for a layout. Email keeps the formatting it had, which Email Layout overrides. */
+export function layoutFields(layout: Layout, formatting: string): Pick<ProfileEntry, "formatting" | "emailLayout"> {
+  return layout === "email" ? { formatting, emailLayout: true } : { formatting: LAYOUT_FORMATTING[layout], emailLayout: false };
+}
+
+/** What every app of a kind gets without a Profile (Core's FormattingHintMapper and Email Layout). */
+export function kindLayout(kind: AppKind): Layout {
+  switch (kind) {
+    case "email":
+      return "email";
+    case "document":
+      return "document";
+    case "personalChat":
+    case "workChat":
+      return "chat";
+    case "aiPrompt":
+      return "aiPrompt";
+    default:
+      return "plain";
+  }
 }
 
 /** Under the Style choice: what "Same as" means for this app. */
 export function styleNote(kind: AppKind): string {
   return kind === "aiPrompt"
     ? "Same as AI tools and code keeps your words and capitals as said."
-    : `Same as ${KIND_LABELS[kind]} follows the Style screen.`;
+    : `Same as ${KIND_LABELS[kind]} follows its card above.`;
+}
+
+/** Under How polished: what "Same as Settings" is right now. */
+export function cleanupNote(defaultCleanup: string | null): string {
+  const now = defaultCleanup ? ` (${cleanupLabel(defaultCleanup)} right now)` : "";
+  return `Same as Settings follows How polished in Settings${now}.`;
+}
+
+/** Under the layout choice: what the chosen one does, and what the app's kind gets otherwise. */
+export function layoutNote(layout: Layout, kind: AppKind): string {
+  const name = LAYOUT_NAMES[layout];
+  const said = `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${LAYOUT_DETAIL[layout]}.`;
+  const own = kindLayout(kind);
+  return layout === own ? said : `${said} Apps on the ${KIND_LABELS[kind]} card get ${LAYOUT_NAMES[own]}.`;
 }
 
 export const INSTRUCTIONS_PLACEHOLDER = "e.g. keep it to one line, or bullet my updates";
 
-/** The row's second line: "Formal · Prose · Default cleanup · Email Layout". */
+/** A row's second line: only what differs from the app's kind, in plain words. */
 export function profileSummary(profile: ProfileEntry): string {
-  const cleanup =
-    profile.cleanup === "default" ? "Default cleanup" : profile.cleanup === "verbatim" ? "Word for word" : `${cleanupLabel(profile.cleanup)} cleanup`;
-  return [styleLabel(profile.style), FORMATTING_SUMMARY[profile.formatting] ?? "", cleanup, profile.emailLayout ? "Email Layout" : ""]
-    .filter((part) => part.length > 0)
-    .join(" · ");
+  const layout = layoutOf(profile);
+  const parts = [
+    styleLabel(profile.style),
+    profile.cleanup === "default" ? "" : `How polished: ${cleanupLabel(profile.cleanup)}`,
+    layout === kindLayout(profile.kind) ? "" : `Laid out as ${LAYOUT_NAMES[layout]}`,
+    profile.instructions.trim() ? `“${profile.instructions.trim()}”` : "",
+  ].filter((part) => part.length > 0);
+  return parts.length > 0 ? parts.join(" · ") : `Same as ${KIND_LABELS[profile.kind]}`;
 }
-
-/** Under the Cleanup choice: what Default means right now. */
-export function cleanupNote(defaultCleanup: string | null): string {
-  const now = defaultCleanup ? ` (${cleanupLabel(defaultCleanup)})` : "";
-  return `Word for word keeps every “um” and repeat. Default follows Settings${now}.`;
-}
-
-export const EMAIL_LAYOUT_NOTE = "Lays the text out as an email: greeting, paragraphs, sign-off. On for email apps. Never adds words you didn't say.";
 
 export type ProfileField = "app" | "instructions";
 
@@ -68,11 +126,11 @@ export function profileError(error: ProfileEditError, appName: string): { field:
     case "none":
       return null;
     case "appMissing":
-      return { field: "app", message: "Choose the app this Profile is for." };
+      return { field: "app", message: "Choose the app to set differently." };
     case "alreadyThere":
-      return { field: "app", message: `${appName} already has a Profile. Edit that one instead.` };
+      return { field: "app", message: `${appName} is already set differently. Edit that one instead.` };
     case "full":
-      return { field: "app", message: "You have 100 Profiles, the most VoiceCtrl keeps. Delete one to add another." };
+      return { field: "app", message: "100 apps are set differently, the most VoiceCtrl keeps. Remove one to add another." };
     case "toneTooLong":
     case "instructionsTooLong":
       return { field: "instructions", message: "Keep it to 200 characters or fewer." };

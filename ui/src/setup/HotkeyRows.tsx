@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Bridge } from "../bridge/bridge";
 import type { DictationSettingsView, KeyCaptureTarget } from "../bridge/contracts.g";
 import { Button, Icon } from "../design/components";
+import { HANDS_FREE } from "../design/hotkeyCopy";
 import { useKeyCapture } from "../hub/settings/useDictationSettings";
 
 interface KeyRowSpec {
@@ -20,12 +21,12 @@ const ROWS: readonly KeyRowSpec[] = [
 
 /**
  * The hotkey step's two holds (VED-70): talk and rewrite, each shown as the sentence it teaches
- * with a Change button, plus the double-tap in one line. Nothing is forced: the defaults work as
+ * with a Change button, plus the hands-free line said the same way everywhere (4.1 · 43). Nothing is forced: the defaults work as
  * they are. Changing runs the same host capture as Settings; a refused combination shows its hint
  * here while listening continues, and a combination Windows may also act on is warned about after
  * it is saved.
  */
-export function HotkeyRows({ bridge, hotkey }: { bridge: Bridge; hotkey: string }) {
+export function HotkeyRows({ bridge }: { bridge: Bridge }) {
   const [view, setView] = useState<DictationSettingsView | null>(null);
   const [warning, setWarning] = useState<{ target: KeyCaptureTarget; text: string } | null>(null);
   const lastTarget = useRef<KeyCaptureTarget>("triggerKey");
@@ -45,7 +46,7 @@ export function HotkeyRows({ bridge, hotkey }: { bridge: Bridge; hotkey: string 
   if (!view) return null;
   return (
     <>
-      <section className="vc-card setup-keys-card" aria-label="Your hotkeys">
+      <section className="vc-card setup-keys-card" aria-label="Your keys">
         {ROWS.map((spec, index) => {
           const keys = spec.target === "triggerKey" ? view.triggerKey : view.rewriteKey;
           const listening = capture.target === spec.target;
@@ -94,7 +95,7 @@ export function HotkeyRows({ bridge, hotkey }: { bridge: Bridge; hotkey: string 
         })}
       </section>
       <p className="setup-cap">
-        Or double-tap <b>{hotkey}</b> to bring up the bar. Change any of these later in Settings.
+        {HANDS_FREE} Change any of these later in Settings.
       </p>
     </>
   );

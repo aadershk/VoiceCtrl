@@ -13,8 +13,6 @@ internal sealed class StyleCommands(StyleSettingsService styles)
 
         dispatcher.Handle<SetStyle, StyleView>(args => Task.Run(() => styles.SetStyle(args.Kind, args.Style)));
 
-        dispatcher.Handle<SetStyleName, StyleView>(args => Task.Run(() => styles.SetName(args.Name ?? throw BadArgs())));
-
         dispatcher.Handle<MoveStyleApp, StyleView>(args => Task.Run(() => styles.MoveApp(args.App ?? throw BadArgs(), args.Kind)));
     }
 

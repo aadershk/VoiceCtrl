@@ -19,7 +19,6 @@ public sealed record DiagnosticsFacts(
     UserSettings Settings,
     OnlineEndpoint Online,
     IReadOnlyCollection<OnlineProvider> SavedProviderKeys,
-    bool TypeSafeKeySaved,
     bool PasteAgainTaken,
     int DictionaryTerms,
     int Snippets,
@@ -75,7 +74,6 @@ public static class DiagnosticsReport
             report.AppendLine($"{OnlinePresets.NameOf(provider)} key: {Saved(facts.SavedProviderKeys.Contains(provider))}");
         }
 
-        report.AppendLine($"TypeSafe key: {Saved(facts.TypeSafeKeySaved)}");
         if (facts.PasteAgainTaken)
         {
             report.AppendLine("Paste Again key: taken by another app");

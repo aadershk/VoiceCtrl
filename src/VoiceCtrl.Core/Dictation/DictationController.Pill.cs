@@ -5,20 +5,13 @@ namespace VoiceCtrl.Core.Dictation;
 
 /// <summary>
 /// The pill's own actions and the notices that say why nothing happened (VED-75): Finish while
-/// Listening, a press while Transcribing, "Taking longer than usual", a microphone that stops
-/// mid-dictation, and the words of a paste that didn't land. Kept apart so the controller stays
-/// under the 500-line limit.
+/// Listening, a press while Transcribing, a microphone that stops mid-dictation, and the words of a
+/// paste that didn't land. There is no "Taking longer than usual" any more (ticket 08): the pill keeps
+/// its processing look however long it takes, and Esc or a press still cancel. Kept apart so the
+/// controller stays under the 500-line limit.
 /// </summary>
 public sealed partial class DictationController
 {
-    /// <summary>
-    /// How long Transcribing runs before the pill says it is taking longer than usual. A Dictation
-    /// normally answers in a second or two online; offline Smart cleanup on a 4B model measured
-    /// about 6 s on the owner's PC, so 12 s clears the slow-but-normal cases and still speaks up
-    /// well before the 30 s request timeout turns the wait into a Failed Dictation.
-    /// </summary>
-    public static readonly TimeSpan SlowThreshold = TimeSpan.FromSeconds(12);
-
     /// <summary>The tick beside ✕ while Listening: stops and pastes exactly as releasing the held
     /// key (or tapping it, when hands-free) does. Does nothing unless a Dictation is Listening.</summary>
     public Task Finish() =>
@@ -29,7 +22,7 @@ public sealed partial class DictationController
     /// <summary>
     /// A key press, or a click on the pill, while a Dictation is Transcribing. The first shows
     /// "Still transcribing" with Cancel and the Transcribing carries on underneath; a press while
-    /// that notice (or "Taking longer than usual") is up is the answer to it and cancels, like Esc.
+    /// that notice is up is the answer to it and cancels, like Esc.
     /// Never starts a Dictation, and does nothing when nothing is Transcribing.
     /// </summary>
     public Task PillPressed()
@@ -72,54 +65,27 @@ public sealed partial class DictationController
         ShowNotice(OverlayNotice.MicStopped);
     }
 
-    /// <summary>Shows Transcribing and starts the clock for "Taking longer than usual".</summary>
-    private void BeginTranscribing(ActiveDictation dictation)
-    {
-        SetView(TranscribingViewFor(dictation));
-        dictation.SlowTimer = _collaborators.Timer.Schedule(SlowThreshold, () => OnTranscribingSlow(dictation));
-    }
+    private void BeginTranscribing(ActiveDictation dictation) => SetView(TranscribingViewFor(dictation));
 
-    private void OnTranscribingSlow(ActiveDictation dictation)
-    {
-        if (!ReferenceEquals(_active, dictation) || dictation.IsListening || dictation.Cancellation.IsCancellationRequested)
-        {
-            return;
-        }
-
-        dictation.IsSlow = true;
-
-        // Under the "Still transcribing" notice, that notice's own return will show this one.
-        if (View.Phase == OverlayPhase.Transcribing)
-        {
-            SetView(NoticeWithCancel(OverlayNotice.TakingLonger));
-        }
-    }
-
-    /// <summary>The passing "Still transcribing" notice is over: back to Transcribing, or to the
-    /// slow notice when the wait has passed <see cref="SlowThreshold"/> meanwhile.</summary>
+    /// <summary>The passing "Still transcribing" notice is over: back to Transcribing.</summary>
     private void ResumeTranscribing(ActiveDictation dictation)
     {
-        if (!ReferenceEquals(_active, dictation))
+        if (ReferenceEquals(_active, dictation))
         {
-            ReturnToRest();
-            return;
-        }
-
-        if (dictation.IsSlow)
-        {
-            SetView(NoticeWithCancel(OverlayNotice.TakingLonger));
+            SetView(TranscribingViewFor(dictation));
         }
         else
         {
-            SetView(TranscribingViewFor(dictation));
+            ReturnToRest();
         }
     }
 
     private static OverlayView NoticeWithCancel(OverlayNotice notice) =>
         new() { Phase = OverlayPhase.Notice, Notice = notice, Controls = OverlayControls.Cancel };
 
-    /// <summary>The notice for a paste that did not land. "Paste failed" names the Paste Again key
-    /// so the way to recover is on the pill; the other two say the text is on the clipboard.</summary>
+    /// <summary>The notice for a paste that did not land. "Paste failed" (also when the paste was
+    /// sent but the text never showed up) names the Paste Again key so the way to recover is on the
+    /// pill; the other two say the text is on the clipboard.</summary>
     private void ShowPasteNotice(InjectionResult result)
     {
         switch (result)

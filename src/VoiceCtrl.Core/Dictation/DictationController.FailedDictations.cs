@@ -88,7 +88,7 @@ public sealed partial class DictationController
         }
 
         _collaborators.LastTranscription.Set(text);
-        _collaborators.History.Add(text, failed.AppName, original);
+        _collaborators.History.Add(text, failed.AppName, original, failed.AudioLength);
         return RetryOutcome.Transcribed;
     }
 

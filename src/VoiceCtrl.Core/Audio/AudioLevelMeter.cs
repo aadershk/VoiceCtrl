@@ -18,7 +18,11 @@ public static class AudioLevelMeter
     /// Returns 0 for a format this cannot read, which shows a still indicator rather than a
     /// meaningless one.
     /// </summary>
-    public static float ComputeLevel(ReadOnlySpan<byte> buffer, bool isFloat, int bitsPerSample)
+    public static float ComputeLevel(ReadOnlySpan<byte> buffer, bool isFloat, int bitsPerSample) =>
+        NormalizeRms(Rms(buffer, isFloat, bitsPerSample));
+
+    /// <summary>Linear root-mean-square of <paramref name="buffer"/>, 0..1; 0 for a format this cannot read.</summary>
+    public static double Rms(ReadOnlySpan<byte> buffer, bool isFloat, int bitsPerSample)
     {
         double sumOfSquares = 0;
         int sampleCount = 0;
@@ -49,15 +53,10 @@ public static class AudioLevelMeter
         }
         else
         {
-            return 0f;
+            return 0;
         }
 
-        if (sampleCount == 0)
-        {
-            return 0f;
-        }
-
-        return NormalizeRms(Math.Sqrt(sumOfSquares / sampleCount));
+        return sampleCount == 0 ? 0 : Math.Sqrt(sumOfSquares / sampleCount);
     }
 
     /// <summary>Maps a linear 0..1 RMS onto 0..1 across <see cref="FloorDb"/> to full scale.

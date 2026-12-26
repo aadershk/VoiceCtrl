@@ -8,33 +8,38 @@ namespace VoiceCtrl.Hub;
 /// <summary>
 /// The Hub's <c>dictionary.*</c> and <c>snippets.*</c> commands (spec §5.3). The rules live in
 /// <see cref="PersonalizationLibrary"/>; this adds what only the host can do, the Open and Save
-/// dialogs, since the page never touches files.
+/// dialogs, since the page never touches files, and the Learned word marks (4.1 · 22).
 /// </summary>
-internal sealed class PersonalizationCommands(PersonalizationLibrary library, Func<IWin32Window?> owner)
+internal sealed class PersonalizationCommands(PersonalizationLibrary library, LearnedWords learned, Func<IWin32Window?> owner)
 {
     private const string CsvFilter = "CSV files (*.csv)|*.csv|All files (*.*)|*.*";
 
     public void Register(BridgeDispatcher dispatcher)
     {
-        dispatcher.Handle<ListDictionary, DictionaryList>(_ => Task.FromResult(new DictionaryList(library.Dictionary())));
+        dispatcher.Handle<ListDictionary, DictionaryList>(_ => Task.FromResult(new DictionaryList(Dictionary())));
 
         dispatcher.Handle<SaveDictionaryWord, DictionarySaveResult>(args =>
         {
             DictionaryEditError error = library.SaveWord(args.Original, Required(args.Word), args.AlsoHeardAs ?? string.Empty);
-            return Task.FromResult(new DictionarySaveResult(error, library.Dictionary()));
+            if (error == DictionaryEditError.None && args.Original is null)
+            {
+                learned.ClaimByUser(args.Word!);
+            }
+
+            return Task.FromResult(new DictionarySaveResult(error, Dictionary()));
         });
 
         dispatcher.Handle<RemoveDictionaryWord, DictionaryRemoveResult>(args =>
         {
             int index = library.RemoveWord(Required(args.Word));
-            return Task.FromResult(new DictionaryRemoveResult(index, library.Dictionary()));
+            return Task.FromResult(new DictionaryRemoveResult(index, Dictionary()));
         });
 
         dispatcher.Handle<RestoreDictionaryWord, DictionaryList>(args =>
         {
             DictionaryEntry entry = args.Entry ?? throw BadArgs();
             library.RestoreWord(new DictionaryEntry(Required(entry.Word), entry.AlsoHeardAs ?? []), args.Index);
-            return Task.FromResult(new DictionaryList(library.Dictionary()));
+            return Task.FromResult(new DictionaryList(Dictionary()));
         });
 
         dispatcher.Handle<ImportDictionary, ImportResult>(_ => ImportAsync("Import into your Dictionary", library.ImportDictionary));
@@ -144,6 +149,8 @@ internal sealed class PersonalizationCommands(PersonalizationLibrary library, Fu
     }
 
     // The page is a system boundary (spec §4): a missing string is a bad call, not a crash.
+    private IReadOnlyList<DictionaryEntry> Dictionary() => learned.Marked(library.Dictionary());
+
     private static string Required(string? value) => value ?? throw BadArgs();
 
     private static BridgeCommandException BadArgs() => new("bad_args", "Missing argument.");

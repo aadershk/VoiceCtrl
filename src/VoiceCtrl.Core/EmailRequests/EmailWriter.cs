@@ -56,7 +56,6 @@ internal interface IEmailBodyWriter
 public sealed class EmailWriter : IEmailWriter, IDisposable
 {
     private readonly Func<PromptContext> _context;
-    private readonly Func<StyleSettings> _styles;
     private readonly PersonalizationStore _personalization;
     private readonly Func<TranscriptionModePreference> _mode;
     private readonly IEmailBodyWriter _online;
@@ -85,25 +84,24 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
         }
 
         IEmailBodyWriter WriterFor(OnlineProvider provider) => provider == OnlineProvider.Gemini
-            ? new GeminiEmailBodyWriter(config, () => access.KeyFor(OnlineProvider.Gemini))
+            ? new GeminiEmailBodyWriter(config, () => access.KeyFor(OnlineProvider.Gemini), model: () => access.EndpointFor(OnlineProvider.Gemini).AudioModel)
             : new CompatibleEmailBodyWriter(() => access.EndpointFor(provider), () => access.KeyFor(provider));
 
         return new EmailWriter(
-            Context, styles, personalization, () => modeStore.Current,
+            Context, personalization, () => modeStore.Current,
             new ChainedEmailBodyWriter(access, WriterFor), new LocalEmailBodyWriter(smartCleanup), access);
     }
 
     /// <summary>Test and bench seam: one online writer standing for the chosen provider.</summary>
     internal EmailWriter(
         Func<PromptContext> context,
-        Func<StyleSettings> styles,
         PersonalizationStore personalization,
         Func<TranscriptionModePreference> mode,
         IEmailBodyWriter online,
         IEmailBodyWriter offline,
         ApiKeyHealth keyHealth,
         Func<bool>? isNetworkAvailable = null)
-        : this(context, styles, personalization, mode, online, offline,
+        : this(context, personalization, mode, online, offline,
             new OnlineAccess(() => OnlineProvider.Gemini, p => p == OnlineProvider.Gemini && online.IsReady ? "configured-test-key" : string.Empty, health: keyHealth),
             isNetworkAvailable)
     {
@@ -111,7 +109,6 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
 
     private EmailWriter(
         Func<PromptContext> context,
-        Func<StyleSettings> styles,
         PersonalizationStore personalization,
         Func<TranscriptionModePreference> mode,
         IEmailBodyWriter online,
@@ -120,7 +117,6 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
         Func<bool>? isNetworkAvailable = null)
     {
         _context = context;
-        _styles = styles;
         _personalization = personalization;
         _mode = mode;
         _access = access;
@@ -140,7 +136,7 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
         }
 
         return EmailRequest.FromInstruction(instruction) is { } request
-            ? request with { Style = context.Style ?? Style.Formal, YourName = _styles().YourName }
+            ? request with { Style = context.Style ?? Style.Formal }
             : null;
     }
 
@@ -153,24 +149,24 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
     /// the kind of thing the guard found added, and the body it refused.</summary>
     internal async Task<(string? Email, string? Refused, string? Body)> WriteWithReasonAsync(EmailRequest request, CancellationToken cancellationToken)
     {
-        IReadOnlyList<DictionaryEntry> dictionary = _personalization.Dictionary;
+        IReadOnlyList<DictionaryEntry> dictionary = _personalization.DictationWords;
         string? reply = await ReplyAsync(request, dictionary, cancellationToken).ConfigureAwait(false);
 
         string? body = EmailText.Body(reply);
         if (body is null)
         {
-            SimpleFileLogger.LogInfo("Email request: no usable body came back; the request is typed as said.");
+            SimpleFileLogger.LogInfo("Email request: no usable body came back; the words said are kept for Paste Again.");
             return (null, "no body", reply);
         }
 
         if (EmailGuard.Check(body, request) is { } added)
         {
             // The kind only: the word itself may be private.
-            SimpleFileLogger.LogInfo($"Email request: the body added a {added}; the request is typed as said.");
+            SimpleFileLogger.LogInfo($"Email request: the body added a {added}; the words said are kept for Paste Again.");
             return (null, added, body);
         }
 
-        string email = EmailText.Assemble(body, request, request.Style, request.YourName);
+        string email = EmailText.Assemble(body, request, request.Style);
         return (StyleRules.Apply(email, request.Style, CleanupLevels.Standard, word => BuiltInVocabulary.Shared.IsOrdinaryWord(word)), null, body);
     }
 
@@ -197,7 +193,7 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
         _ => GoOnline() ? _online : _offline.IsReady ? _offline : null,
     };
 
-    private bool GoOnline() => _online.IsReady && !_access.Chain().All(_access.Health.IsRejectedFor) && _isNetworkAvailable();
+    private bool GoOnline() => _online.IsReady && !_access.Chain().All(_access.Health.IsUnavailableFor) && _isNetworkAvailable();
 
     private async Task<string?> ReplyAsync(EmailRequest request, IReadOnlyList<DictionaryEntry> dictionary, CancellationToken cancellationToken)
     {
@@ -229,7 +225,7 @@ public sealed class EmailWriter : IEmailWriter, IDisposable
     {
         if (_mode() != TranscriptionModePreference.Auto || !_offline.IsReady)
         {
-            SimpleFileLogger.LogInfo($"Email request: {why}; the request is typed as said.");
+            SimpleFileLogger.LogInfo($"Email request: {why}; the words said are kept for Paste Again.");
             return null;
         }
 
@@ -258,5 +254,5 @@ internal sealed class LocalEmailBodyWriter(SmartCleanupService languageModel) : 
         languageModel.WriteEmailBody(request, dictionary, cancellationToken);
 
     public Task PrewarmAsync(IReadOnlyList<DictionaryEntry> dictionary, CancellationToken cancellationToken) =>
-        languageModel.PrimeEmail(dictionary, cancellationToken);
+        languageModel.PrimeEmail(cancellationToken);
 }

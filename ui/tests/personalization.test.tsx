@@ -4,7 +4,7 @@ import { createBridge } from "../src/bridge/bridge";
 import type { ImportResult } from "../src/bridge/contracts.g";
 import { createMockHost } from "../src/bridge/mock";
 import { Hub } from "../src/hub/Hub";
-import { installPersonalizationMock } from "../src/hub/mockPersonalization";
+import { LEARNED_WORDS, installPersonalizationMock } from "../src/hub/mockPersonalization";
 import type { PersonalizationScenario } from "../src/hub/mockPersonalization";
 import { SNIPPET, WORD, count, exportToast, importToast, snippetError, wordError, wordMeta } from "../src/hub/personalizationCopy";
 
@@ -92,6 +92,15 @@ describe("Dictionary screen", () => {
     expect(rows("Your words").getByText("Bluepeak")).toBeTruthy();
     expect(rows("Your words").getByText("also heard as “blue peak”")).toBeTruthy();
     expect(rows("Your words").getByText("spelled exactly like this")).toBeTruthy();
+  });
+
+  it("marks a Learned word and says how it was learned (4.1 · 22)", async () => {
+    await openScreen("Dictionary", { words: LEARNED_WORDS });
+
+    expect(rows("Your words").getAllByText("Learned")).toHaveLength(2);
+    expect(rows("Your words").getByText("also heard as “Vedart” · learned when you fixed it")).toBeTruthy();
+    expect(rows("Your words").getByText("spelled exactly like this · from your spell-check")).toBeTruthy();
+    expect(rows("Your words").getByText("also heard as “blue peak”")).toBeTruthy();
   });
 
   it("Filter narrows the list, also by what a word is heard as, and says when nothing matches", async () => {

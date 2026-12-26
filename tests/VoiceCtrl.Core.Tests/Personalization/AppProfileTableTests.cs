@@ -5,6 +5,36 @@ namespace VoiceCtrl.Core.Tests.Personalization;
 
 public class AppProfileTableTests
 {
+    /// <summary>The profiles.json 4.0 seeded, Slack and VS Code entries included: files like it must
+    /// keep loading after 4.1 · 45 stopped seeding the entries.</summary>
+    internal const string FourOhStarterFile = """
+        {
+          "_comment": [
+            "Per-app dictation overrides, keyed by process name (with or without .exe).",
+            "Every field is optional. Omit one to keep VoiceCtrl's built-in behaviour for it.",
+            "tone:         free text, or \"none\" to suppress the built-in tone hint",
+            "formatting:   \"structured\" (Markdown lists), \"prose\" (chat lines), \"paragraphs\", or \"none\"",
+            "app:          the app's name as the Hub shows it",
+            "cleanup:      \"verbatim\" (word for word), \"light\", \"standard\" or \"aggressive\"",
+            "emailLayout:  true to lay the text out as an email, false never to (email apps are on by default)",
+            "instructions: anything else to tell the model when dictating into this app",
+            "The two entries below match the built-in defaults. Edit or delete them freely."
+          ],
+
+          "slack": {
+            "app": "Slack",
+            "tone": "casual, conversational tone; contractions are fine",
+            "formatting": "prose"
+          },
+
+          "code": {
+            "app": "Visual Studio Code",
+            "tone": "likely a code comment or commit message; preserve technical terms and casing exactly as spoken",
+            "formatting": "structured"
+          }
+        }
+        """;
+
     [Fact]
     public void ReadsEveryField()
     {
@@ -74,11 +104,20 @@ public class AppProfileTableTests
     }
 
     [Fact]
-    public void SeedFileParsesIntoItsTwoDocumentedEntries()
+    public void TheSeedFile_HasNoApps_OnlyItsNotes()
     {
-        // The comment block at the top of the seed file is a JSON array, which would abort a
-        // straight dictionary deserialization and silently discard the user's real entries.
         AppProfileTable table = AppProfileTable.Parse(AppProfileTable.SeedContents);
+
+        Assert.Equal(0, table.Count);
+        Assert.Contains(AppProfileTable.ExtractComment(AppProfileTable.SeedContents), line => line.Contains("Style screen"));
+    }
+
+    [Fact]
+    public void FourOhsStarterFile_StillParsesIntoItsTwoEntries()
+    {
+        // The comment block at the top of the file is a JSON array, which would abort a straight
+        // dictionary deserialization and silently discard the user's real entries.
+        AppProfileTable table = AppProfileTable.Parse(FourOhStarterFile);
 
         Assert.Equal(2, table.Count);
         Assert.Equal("prose", table.Resolve("slack")?.Formatting);
@@ -152,7 +191,7 @@ public class AppProfileTableTests
         IReadOnlyList<string> comment = AppProfileTable.ExtractComment(AppProfileTable.SeedContents);
 
         Assert.NotEmpty(comment);
-        Assert.Contains(comment, line => line.Contains("Per-app dictation overrides"));
+        Assert.Contains(comment, line => line.Contains("Apps set differently"));
     }
 
     [Fact]

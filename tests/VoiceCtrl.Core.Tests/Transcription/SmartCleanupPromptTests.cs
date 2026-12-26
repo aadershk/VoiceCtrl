@@ -71,11 +71,13 @@ public class SmartCleanupPromptTests
         ];
 
         IReadOnlyList<(string User, string Assistant)> common = SmartCleanupPrompt.ExamplesFor(CleanupLevels.Standard);
-        Assert.All(requests, request =>
-        {
-            Assert.Equal(requests[0].System, request.System);
-            Assert.Equal(common, request.Examples.Take(common.Count));
-        });
+        Assert.All(requests, request => Assert.Equal(requests[0].System, request.System));
+        Assert.All(requests.Except([requests[2]]), request => Assert.Equal(common, request.Examples.Take(common.Count)));
+
+        // A chat keeps casual words (4.1 · 86), so it goes without the example that turns them into standard English.
+        IReadOnlyList<(string User, string Assistant)> chat = SmartCleanupPrompt.ExamplesFor(CleanupLevels.Standard, chat: true);
+        Assert.Equal(common.Count - 1, chat.Count);
+        Assert.Equal(chat, requests[2].Examples.Take(chat.Count));
     }
 
     [Theory]
@@ -90,6 +92,18 @@ public class SmartCleanupPromptTests
         Assert.Contains(request.Examples, example => example.Assistant.Contains(expected));
     }
 
+    // The 4B copies an example's sign-off onto emails that had none, and the guard then refuses the
+    // whole answer (ticket 71). A spoken sign-off is laid out in code instead.
+    [Fact]
+    public void TheEmailExample_HasNoSignOffToCopy()
+    {
+        ModelRequest request = RequestFor(GeminiPrompt.ContextFor(null, "olk", Defaults));
+
+        Assert.All(request.Examples, example =>
+            Assert.DoesNotMatch(@"\b(Best|Thanks|Cheers|Regards|Kind regards),\s*\w+\.?$", example.Assistant));
+    }
+
+    /// <summary>4.1 · 80 tried sending the notes once: 4 of 48 per-app layouts slipped without them here.</summary>
     [Fact]
     public void AnAppKindsExample_CarriesTheSameNotesAsTheRealRequest()
     {
@@ -99,6 +113,31 @@ public class SmartCleanupPromptTests
 
         Assert.StartsWith("<notes>", notes);
         Assert.StartsWith(notes, request.Examples[^1].User);
+    }
+
+    /// <summary>4.1 · 80: a Dictionary word said changes only the end of the request, so the notes the
+    /// prime read stay read and only the spelling lines and the transcript are read after the release.</summary>
+    [Fact]
+    public void TheSpellingLines_ComeAfterTheNotesThePrimeRead()
+    {
+        PromptContext email = GeminiPrompt.ContextFor(null, "olk", Defaults);
+        DictionaryEntry bluepeak = new("Bluepeak", ["blue peak"]);
+        ModelRequest primed = RequestFor(email, "hello");
+        ModelRequest said = RequestFor(email, "the blue peak deck", [bluepeak]);
+
+        string notes = primed.User[..primed.User.IndexOf("\n</notes>", StringComparison.Ordinal)];
+        Assert.StartsWith(notes, said.User);
+        Assert.True(said.User.IndexOf("Bluepeak", StringComparison.Ordinal) > notes.Length);
+    }
+
+    [Fact]
+    public void AVeryLongHowIWriteHere_IsCapped()
+    {
+        AppProfile profile = new() { App = "notepad", Instructions = new string('x', 1000) };
+
+        PromptContext context = GeminiPrompt.ContextFor(profile, "notepad", Defaults);
+
+        Assert.Equal(ProfileLibrary.MaxInstructionsLength, context.ExtraInstructions!.Length);
     }
 
     [Fact]

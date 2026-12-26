@@ -15,17 +15,13 @@ public sealed record StyleExample(Style? Style, string Text);
 /// <summary>A kind of app: its Style (null for AI prompts and code), its apps and its examples.</summary>
 public sealed record StyleGroup(AppKind Kind, Style? Style, IReadOnlyList<StyleApp> Apps, IReadOnlyList<StyleExample> Examples);
 
-public sealed record StyleView(IReadOnlyList<StyleGroup> Groups, string YourName);
+public sealed record StyleView(IReadOnlyList<StyleGroup> Groups);
 
 [BridgeCommand("style.get", Result = typeof(StyleView))]
 public sealed record GetStyle;
 
 [BridgeCommand("style.set", Result = typeof(StyleView))]
 public sealed record SetStyle(AppKind Kind, Style Style);
-
-/// <summary>"Your name", for the sign-off of an email VoiceCtrl writes (ticket 57).</summary>
-[BridgeCommand("style.setName", Result = typeof(StyleView))]
-public sealed record SetStyleName(string Name);
 
 /// <summary>Moves an app to another kind; <see cref="App"/> is a <see cref="StyleApp.Id"/> or, to
 /// add an app VoiceCtrl doesn't list, its process name.</summary>

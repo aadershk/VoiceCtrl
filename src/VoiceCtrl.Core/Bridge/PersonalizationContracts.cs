@@ -94,17 +94,3 @@ public sealed record ImportSnippets;
 
 [BridgeCommand("snippets.export", Result = typeof(ExportResult))]
 public sealed record ExportSnippets;
-
-// ---- dictionary suggestions (slice 24)
-
-/// <summary>The Suggestions card, freshly mined. May take a moment when TypeSafe judges new words.</summary>
-[BridgeCommand("dictionary.suggestions", Result = typeof(SuggestionsView))]
-public sealed record GetDictionarySuggestions;
-
-/// <summary>The chip's Add. Answers like <c>dictionary.save</c>, with the list as it now is.</summary>
-[BridgeCommand("dictionary.addSuggestion", Result = typeof(DictionarySaveResult))]
-public sealed record AddDictionarySuggestion(string Word);
-
-/// <summary>The chip's Ignore: the word is never offered again.</summary>
-[BridgeCommand("dictionary.ignoreSuggestion")]
-public sealed record IgnoreDictionarySuggestion(string Word);

@@ -78,7 +78,7 @@ internal sealed partial class OverlayHost : IDisposable
         _window = new OverlayWindow(this);
         _motion = new OverlayWindowMotion(_window.Handle);
         _motion.Moved += OnWindowMoved;
-        Place();
+        Place(MonitorPositioner.FindActiveMonitor());
         Win32.ShowWindow(_window.Handle, Win32.SW_SHOWNOACTIVATE);
 
         _surface = new WebSurface(runtime, _window.Handle, Page, dispatcher =>
@@ -98,6 +98,9 @@ internal sealed partial class OverlayHost : IDisposable
 
     /// <summary>"Add an API key" was clicked: open Settings at the key row.</summary>
     public event Action? KeySettingsRequested;
+
+    /// <summary>"See what changed" was clicked: open the Dictations screen at that Dictation's id.</summary>
+    public event Action<string>? ChangesRequested;
 
     /// <summary>A press on the pill has become a drag. Read by the keyboard hook's thread, so Esc
     /// is swallowed while it lasts.</summary>
@@ -157,7 +160,7 @@ internal sealed partial class OverlayHost : IDisposable
             // it is, so its Ready tile doesn't jump away from the pointer that is about to click it.
             if (_press is null && !_motion.IsSliding)
             {
-                Place();
+                Place(MonitorPositioner.FindActiveMonitor());
             }
 
             EnsureAlive();
@@ -298,7 +301,7 @@ internal sealed partial class OverlayHost : IDisposable
         {
             _dock = section.Dock;
             _surface.Post(new OverlayLayoutChanged(Layout));
-            Place();
+            Place(MonitorPositioner.FindActiveMonitor());
         }
         else if (MonitorPositioner.Describe(MonitorPositioner.FindMonitorOf(_window.Handle)) is { } monitor)
         {
@@ -376,6 +379,17 @@ internal sealed partial class OverlayHost : IDisposable
             KeySettingsRequested?.Invoke();
             return Task.CompletedTask;
         });
+        dispatcher.Handle<AnswerPricierFromOverlay>(args =>
+        {
+            _controller.AnswerPricier(args.Allow);
+            return Task.CompletedTask;
+        });
+        dispatcher.Handle<SeeChangesFromOverlay>(args =>
+        {
+            Guid id = Guid.TryParse(args.DictationId, out Guid parsed) ? parsed : throw new BridgeCommandException("bad_args", "Not a Dictation id.");
+            ChangesRequested?.Invoke(id.ToString());
+            return Task.CompletedTask;
+        });
     }
 
     private Task StartFromTile()
@@ -412,13 +426,34 @@ internal sealed partial class OverlayHost : IDisposable
     }
 
     /// <summary>
-    /// Moves the window to its dock on the monitor the user is working on, at that monitor's DPI,
+    /// The display scale, the resolution or the taskbar changed: back to the dock on the monitor
+    /// the window is on, at that monitor's DPI now. Without this the resting handle (Always show)
+    /// keeps its old size until a restart. A drag in progress is placed by its drop instead.
+    /// </summary>
+    private void OnDisplayChanged()
+    {
+        if (_press is not null)
+        {
+            return;
+        }
+
+        // A scale change sends all three messages, so the window is placed up to three times.
+        double before = _dpiScale;
+        Place(MonitorPositioner.FindMonitorOf(_window.Handle));
+        if (_dpiScale != before)
+        {
+            SimpleFileLogger.LogInfo($"Overlay: display scale changed; placed again at {_dpiScale * 100:0}%");
+        }
+    }
+
+    /// <summary>
+    /// Moves the window to its dock on <paramref name="monitorHandle"/>, at that monitor's DPI,
     /// and back on top of the taskbar (which is topmost too). Nothing moves when the monitor can't
     /// be read.
     /// </summary>
-    private void Place()
+    private void Place(IntPtr monitorHandle)
     {
-        if (MonitorPositioner.Describe(MonitorPositioner.FindActiveMonitor()) is not { } monitor)
+        if (MonitorPositioner.Describe(monitorHandle) is not { } monitor)
         {
             return;
         }

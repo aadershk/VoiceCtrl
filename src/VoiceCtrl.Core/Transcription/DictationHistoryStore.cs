@@ -26,12 +26,17 @@ public sealed class DictationHistoryStore
     /// the latest; a few more cover deleting several rows in quick succession.</summary>
     private const int UndoCapacity = 10;
 
+    /// <summary>What the stats strip's counts are saved in, beside history.json (4.1 · 24).</summary>
+    public const string TotalsFileName = "stats.json";
+
     private readonly string _filePath;
+    private readonly string _totalsPath;
     private readonly TimeProvider _clock;
     private readonly object _gate = new();
     private readonly List<DictationRecord> _entriesOldestFirst;
     private readonly List<DictationRecord> _recentlyRemoved = [];
     private KeepDictations _keep;
+    private DictationTotals? _totals;
 
     /// <summary>
     /// Raised after every change: a Dictation added, deleted, undone or cleared, or Keep Dictations
@@ -43,6 +48,8 @@ public sealed class DictationHistoryStore
     private DictationHistoryStore(string filePath, List<DictationRecord> entriesOldestFirst, KeepDictations keep, TimeProvider clock)
     {
         _filePath = filePath;
+        _totalsPath = filePath.Length == 0 ? string.Empty : Path.Combine(Path.GetDirectoryName(filePath) ?? string.Empty, TotalsFileName);
+        _totals = ReadTotals(_totalsPath);
         _entriesOldestFirst = entriesOldestFirst;
         _keep = keep;
         _clock = clock;
@@ -96,6 +103,19 @@ public sealed class DictationHistoryStore
         }
     }
 
+    /// <summary>The stats strip's counts; null when nothing has been counted, since Clear all, or
+    /// while Keep Dictations is None.</summary>
+    public DictationTotals? Totals
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _totals;
+            }
+        }
+    }
+
     /// <summary>How many kept Dictations choosing <paramref name="keep"/> would delete, so
     /// Settings can say so before it does.</summary>
     public int WouldRemove(KeepDictations keep)
@@ -132,27 +152,55 @@ public sealed class DictationHistoryStore
     /// <summary>Records a completed Dictation and saves at once, whether or not the Hub is open.
     /// Does nothing when Keep Dictations is None.</summary>
     /// <param name="original">The text before Smart cleanup edited it, or null when it did not.</param>
-    public void Add(string text, string? appName = null, string? original = null)
+    /// <param name="spoken">How long the recording was, for the stats strip's speed and time saved.</param>
+    /// <returns>The kept row's id, for "See what changed"; null when nothing is kept.</returns>
+    public Guid? Add(string text, string? appName = null, string? original = null, TimeSpan spoken = default) =>
+        Record(text, appName, original, isRewrite: false, rewriteName: null, spoken);
+
+    /// <summary>Records a rewrite's result, with the text it replaced as its Original (4.1 · 19).</summary>
+    /// <param name="rewriteName">The Saved rewrite that made it; null for a rewrite by voice.</param>
+    public Guid? AddRewrite(string text, string? appName, string original, string? rewriteName) =>
+        Record(text, appName, original, isRewrite: true, rewriteName, spoken: TimeSpan.Zero);
+
+    private Guid? Record(string text, string? appName, string? original, bool isRewrite, string? rewriteName, TimeSpan spoken)
     {
+        DictationRecord record;
         lock (_gate)
         {
             if (_keep == KeepDictations.None)
             {
-                return;
+                return null;
             }
 
-            _entriesOldestFirst.Add(new DictationRecord
+            record = new DictationRecord
             {
                 Text = text,
                 TimestampUtc = _clock.GetUtcNow().UtcDateTime,
                 AppName = appName,
                 Original = original,
-            });
+                IsRewrite = isRewrite,
+                RewriteName = rewriteName,
+            };
+            _entriesOldestFirst.Add(record);
+
+            // The stats count the words said: the Original is what Smart cleanup started from, and an
+            // email request's is the request. A rewrite's words weren't said, so it isn't counted.
+            if (!isRewrite)
+            {
+                DictationTotals totals = _totals ?? new DictationTotals(0, 0, record.TimestampUtc);
+                _totals = totals with
+                {
+                    Words = totals.Words + DictationTotals.CountWords(original ?? text),
+                    SpokenSeconds = totals.SpokenSeconds + spoken.TotalSeconds,
+                };
+            }
+
             Prune();
             Save();
         }
 
         Changed?.Invoke();
+        return record.Id;
     }
 
     /// <summary>Puts a Dictation's Original back as its text and drops the Original: the one-click
@@ -231,29 +279,33 @@ public sealed class DictationHistoryStore
         return true;
     }
 
-    /// <summary>Clear all Dictations: removes every one from this PC. It can't be undone.</summary>
+    /// <summary>Clear all Dictations: removes every one from this PC and sets the stats back to zero.
+    /// It can't be undone.</summary>
     public void Clear()
     {
         lock (_gate)
         {
             _entriesOldestFirst.Clear();
             _recentlyRemoved.Clear();
+            _totals = null;
             Save();
         }
 
         Changed?.Invoke();
     }
 
-    /// <summary>Drops whatever Keep Dictations no longer keeps. Call under the lock; true if
-    /// anything went, so the caller saves.</summary>
+    /// <summary>Drops whatever Keep Dictations no longer keeps, the stats too under None. Call under
+    /// the lock; true if anything went, so the caller saves.</summary>
     private bool Prune()
     {
         int before = _entriesOldestFirst.Count;
+        bool hadTotals = _totals is not null;
         switch (_keep)
         {
             case KeepDictations.None:
                 _entriesOldestFirst.Clear();
                 _recentlyRemoved.Clear();
+                _totals = null;
                 break;
 
             case KeepDictations.Last24Hours:
@@ -270,7 +322,7 @@ public sealed class DictationHistoryStore
                 break;
         }
 
-        return _entriesOldestFirst.Count != before;
+        return _entriesOldestFirst.Count != before || hadTotals != (_totals is not null);
     }
 
     /// <summary>Written atomically, so a crash mid-save can't leave a half file that reads as
@@ -290,6 +342,41 @@ public sealed class DictationHistoryStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             SimpleFileLogger.LogInfo($"Couldn't save history.json: {ex.Message}");
+        }
+
+        try
+        {
+            if (_totals is null)
+            {
+                File.Delete(_totalsPath);
+            }
+            else
+            {
+                AtomicFile.WriteAllBytes(_totalsPath, JsonSerializer.SerializeToUtf8Bytes(_totals));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SimpleFileLogger.LogInfo($"Couldn't save {TotalsFileName}: {ex.Message}");
+        }
+    }
+
+    private static DictationTotals? ReadTotals(string path)
+    {
+        if (path.Length == 0 || !File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<DictationTotals>(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Unreadable counts start again from zero rather than stopping startup.
+            SimpleFileLogger.LogInfo($"Couldn't read {TotalsFileName}, starting the stats again: {ex.Message}");
+            return null;
         }
     }
 

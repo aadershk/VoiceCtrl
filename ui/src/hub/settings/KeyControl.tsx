@@ -14,13 +14,15 @@ export interface KeyControlProps {
   onCancel: () => void;
   /** Offered only where the key can be turned off (Trigger Key). */
   onRemove?: () => void;
+  /** What an unset key reads as; "Not set" unless the row says otherwise ("No key"). */
+  unsetLabel?: string;
 }
 
 /**
  * A key row's control (research 10 Settings): the key chips and Change, or, while listening,
  * "Press a key" and Cancel. Esc also cancels; the host hears it even though the page doesn't.
  */
-export function KeyControl({ keys, capturing, prompt, name, onChange, onCancel, onRemove }: KeyControlProps) {
+export function KeyControl({ keys, capturing, prompt, name, onChange, onCancel, onRemove, unsetLabel = "Not set" }: KeyControlProps) {
   const changeRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const wasCapturing = useRef(false);
@@ -47,7 +49,7 @@ export function KeyControl({ keys, capturing, prompt, name, onChange, onCancel, 
 
   return (
     <>
-      {keys ? <Keys keys={keys} /> : <span className="hub-setting-muted">Not set</span>}
+      {keys ? <Keys keys={keys} /> : <span className="hub-setting-muted">{unsetLabel}</span>}
       <Button ref={changeRef} size="sm" aria-label={keys ? `Change ${name}` : `Set up ${name}`} onClick={onChange}>
         {keys ? "Change" : "Set up"}
       </Button>

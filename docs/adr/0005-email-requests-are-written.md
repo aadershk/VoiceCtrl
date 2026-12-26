@@ -23,7 +23,8 @@ What was decided (owner, 2026-10-20):
   order to write, reply, tell or email someone is a request. Both are commands the user chose to
   give, so a wrong guess never touches plain dictation, and it is visible and undoable.
 - **Names only from the user.** Code writes the greeting to the person the request names and the
-  sign-off with the Style screen's "Your name"; the model writes the body only.
+  sign-off; the model writes the body only. (4.1 · 45 cut the Style screen's "Your name": the email
+  ends at the sign-off and the email app adds the user's signature.)
 - **A guard on the body.** It may add ordinary words ("I really appreciate it") but never a number,
   a date or day, a name, a link, verse, or the model speaking as itself, that the request did not
   give. A refused body, a timeout or no model means nothing is pasted and the pill says so. We

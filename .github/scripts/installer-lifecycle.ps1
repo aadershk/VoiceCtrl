@@ -13,6 +13,11 @@
     3. Auto-update, against a local feed holding the next patch: a tampered package is refused and
        deleted; the genuine one downloads, installs at the next start, and the Updated to card is
        recorded. Then an uninstall left to time out, which keeps the data.
+    4. With -PreviousSetup (4.1 · 53): a user of the last public release, with that release's data,
+       moves to this one both ways people do. By running this Setup over the running install (how a
+       trial PC gets a release candidate), and by the previous release's own updater finding this
+       one in a signed feed (how every user gets it). Their data is kept and each change this
+       release makes for them happens as decided.
 
     Windows PowerShell 5.1, for UI Automation. Exits 1 if any check fails.
 #>
@@ -20,7 +25,12 @@ param(
     [Parameter(Mandatory)] [string] $Setup,
     # A Velopack feed folder with this release and a signed, newer one (release.yml's UpdateFeed).
     [Parameter(Mandatory)] [string] $UpdateFeed,
-    [Parameter(Mandatory)] [string] $UpdateVersion
+    [Parameter(Mandatory)] [string] $UpdateVersion,
+    # The last public release's Setup.exe, and a signed feed holding only this release (release.yml's
+    # Releases folder). Without them step 4 is skipped.
+    [string] $PreviousSetup,
+    [string] $ReleaseFeed,
+    [string] $ReleaseVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,9 +73,9 @@ function Wait-Until([scriptblock] $condition, [int] $seconds) {
     return [bool](& $condition)
 }
 
-function Install-V4 {
+function Install-V4([string] $from = $Setup) {
     $started = Get-Date
-    $setupProcess = Start-Process $Setup -ArgumentList '--silent' -PassThru -Wait
+    $setupProcess = Start-Process $from -ArgumentList '--silent' -PassThru -Wait
     Write-Output ("      Setup took {0:N0} s" -f ((Get-Date) - $started).TotalSeconds)
     Check ($setupProcess.ExitCode -eq 0) 'Setup exits 0'
     Check (Test-Path $exe) "VoiceCtrl.exe is in $installDir"
@@ -86,8 +96,22 @@ function Read-Settings { Get-Content (Join-Path $dataRoot 'settings.json') -Raw 
 function Read-Log { Get-Content (Join-Path $dataRoot 'log.txt') -Raw }
 
 # The way a newer build takes over (SingleInstance): the running copy quits normally.
+# rc.4 runs once found VoiceCtrl gone when asked to quit; this says why: its log and Windows' crash entries.
+function Write-WhyGone {
+    $logFile = Join-Path $dataRoot 'log.txt'
+    if (Test-Path $logFile) { Write-Output "      --- log.txt"; Get-Content $logFile -Tail 40 | ForEach-Object { "      $_" } }
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-30) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error' -and $_.Message -like '*VoiceCtrl*' } |
+        Select-Object -First 3 | ForEach-Object { Write-Output "      --- $($_.ProviderName) $($_.TimeCreated)"; ($_.Message -split "`n" | Select-Object -First 25) | ForEach-Object { "      $_" } }
+}
+
 function Stop-V4 {
-    $quit = [Threading.EventWaitHandle]::OpenExisting('VoiceCtrl.QuitRequestedEvent')
+    $quit = $null
+    if (-not [Threading.EventWaitHandle]::TryOpenExisting('VoiceCtrl.QuitRequestedEvent', [ref]$quit)) {
+        Check $false 'VoiceCtrl is running when asked to quit'
+        Write-WhyGone
+        return
+    }
     [void]$quit.Set()
     $quit.Dispose()
     Check (Wait-Until { -not (Get-Process VoiceCtrl -ErrorAction SilentlyContinue) } 30) 'VoiceCtrl quits when asked'
@@ -163,6 +187,64 @@ function Uninstall-V4([ValidateSet('delete', 'no answer')] [string] $answer) {
     Check (-not (Test-Path $userUninstallKey)) 'the Apps & features entry is removed'
     Check (-not (Test-Path $shortcut)) 'the Start Menu shortcut is removed'
     Check ($null -eq (Get-RunValue)) 'the Run value is removed'
+}
+
+Add-Type -AssemblyName System.Security
+$previousKey = 'AIzaSyLifecyclePrevious00000000000000000'
+$secretsEntropy = [Text.Encoding]::UTF8.GetBytes('VoiceCtrl.secrets.v1')
+# Kept byte for byte by the move: the lists a user edited and their Dictations.
+$keptFiles = 'dictionary.txt', 'snippets.txt', 'profiles.json', 'history.json'
+$previousEnglish = Join-Path $dataRoot 'models\parakeet-tdt-0.6b-v2'
+$previousStandard = Join-Path $dataRoot 'models\llm-qwen3-1.7b'
+
+# What a 4.0 user has: Offline on 4.0's English model with 4.0's Standard cleanup, a Gemini key and
+# Dictionary Suggestions' TypeSafe key, a name for emails, and edited lists. The model files are empty
+# stand-ins: only that they exist matters, and nothing large downloads.
+function Set-PreviousUser {
+    New-Item -ItemType Directory -Force $dataRoot, $previousEnglish, $previousStandard | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'settings.json'), '{"version":1,"dictation":{"soundCues":true},"transcription":{"mode":"offline","defaultCleanup":"light","smartCleanup":true,"smartCleanupTier":"standard"},"privacy":{"suggestDictionaryWords":true,"engineRecord":true},"style":{"yourName":"Lifecycle Tester"},"app":{"theme":"dark","startWithWindows":true,"setupComplete":true}}')
+    $secrets = [Text.Encoding]::UTF8.GetBytes('{"geminiApiKey":"' + $previousKey + '","typeSafeApiKey":"ts_lifecycle_check_000000"}')
+    [IO.File]::WriteAllBytes((Join-Path $dataRoot 'secrets.bin'), [Security.Cryptography.ProtectedData]::Protect($secrets, $secretsEntropy, 'CurrentUser'))
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'dictionary.txt'), "Velopack`r`nKalyanasundaram`r`n")
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'snippets.txt'), "my lifecycle email = tester@example.com`r`n")
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'profiles.json'), '{ "outlook": { "app": "Outlook", "tone": "formal and brief", "formatting": "paragraphs" } }')
+    [IO.File]::WriteAllText((Join-Path $dataRoot 'history.json'), '[{"Id":"6f1c2a9e-3b7d-4c1e-9a55-0d2b8e4f7a10","Text":"A Dictation made in 4.0.","TimestampUtc":"2026-12-01T10:00:00Z","AppName":"Notepad"}]')
+    foreach ($file in 'encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt') { New-Item -ItemType File -Force (Join-Path $previousEnglish $file) | Out-Null }
+    foreach ($file in 'model.gguf', 'llama-server.zip') { New-Item -ItemType File -Force (Join-Path $previousStandard $file) | Out-Null }
+}
+
+function Read-Secrets {
+    $json = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Join-Path $dataRoot 'secrets.bin')), $secretsEntropy, 'CurrentUser')
+    [Text.Encoding]::UTF8.GetString($json) | ConvertFrom-Json
+}
+
+function Get-KeptHashes {
+    $hashes = @{}
+    foreach ($file in $keptFiles) { $hashes[$file] = (Get-FileHash (Join-Path $dataRoot $file) -Algorithm SHA256).Hash }
+    $hashes
+}
+
+# A previous-release user's first start on this release, however it got there.
+function Test-MovedUser([string] $how, [hashtable] $hashesBefore) {
+    Check (Wait-Until { (Read-Settings).app.lastRunVersion -eq $ReleaseVersion } 60) "$($how): $ReleaseVersion starts"
+    Check (Wait-Until { -not (Test-Path (Join-Path $dataRoot 'starting.json')) } 60) "$($how): that start finishes (no failed-update marker left)"
+    $settings = Read-Settings
+    Check ($settings.app.updateCard.version -eq $ReleaseVersion) "$($how): the Updated to $ReleaseVersion card is recorded"
+    Check ([bool]$settings.dictation.hotkeys.tellRewriteKeyMoved) "$($how): the bar will say once that the Rewrite keys moved to Win + Alt (4.1 ticket 43)"
+    Check ($settings.transcription.mode -eq 'offline' -and $settings.transcription.defaultCleanup -eq 'light' -and $settings.app.theme -eq 'dark' -and $settings.dictation.soundCues) "$($how): settings are kept"
+    $secrets = Read-Secrets
+    Check ($secrets.geminiApiKey -eq $previousKey) "$($how): the Gemini key is kept"
+    Check ([string]::IsNullOrEmpty($secrets.typeSafeApiKey)) "$($how): the TypeSafe key is wiped (4.1 ticket 22)"
+    Check ([string]::IsNullOrEmpty($settings.style.yourName)) "$($how): the old Your name is no longer kept (4.1 ticket 45)"
+    foreach ($file in $keptFiles) {
+        Check ((Get-FileHash (Join-Path $dataRoot $file) -Algorithm SHA256).Hash -eq $hashesBefore[$file]) "$($how): $file is kept as it was"
+    }
+    # The new English model is offered in Settings, never taken by itself.
+    Check ((Test-Path (Join-Path $previousEnglish 'encoder.int8.onnx')) -and -not (Test-Path (Join-Path $dataRoot 'models\parakeet-unified-en-0.6b'))) "$($how): 4.0's English model stays, the new one isn't downloaded unasked (4.1 ticket 35)"
+    # 4.0's Standard is retired: it keeps cleaning while the new Standard downloads by itself, and the card says so.
+    Check ((Test-Path (Join-Path $previousStandard 'model.gguf')) -and $settings.app.updateCard.note -like '*moves to Standard*') "$($how): 4.0's Standard keeps cleaning while the new one downloads, and the card says so (4.1 ticket 79)"
+    Check ((Get-RunValue) -eq "`"$exe`" --autostart") "$($how): Start with Windows still starts VoiceCtrl"
+    Check ((Get-ShortcutTarget) -like "$installDir\*") "$($how): the Start Menu shortcut still points into the install folder"
 }
 
 Write-Output '== Preconditions'
@@ -279,6 +361,65 @@ Remove-Item Env:\VOICECTRL_UPDATE_FEED
 Write-Output '== Uninstall, no answer'
 Uninstall-V4 'no answer'
 Check ((Test-Path (Join-Path $dataRoot 'settings.json')) -and (Test-Path (Join-Path $dataRoot 'secrets.bin'))) 'unticked: settings and key are kept'
+
+if ($PreviousSetup) {
+    # Starts the previous release on a seeded user, so it records itself as the last version run.
+    function Start-PreviousUser {
+        Remove-Item $dataRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Install-V4 $PreviousSetup
+        $script:previousVersion = Get-InstalledVersion
+        Write-Output "      the previous release is $script:previousVersion"
+        Set-PreviousUser
+        Start-V4
+        Check (Wait-Until { (Read-Settings).app.lastRunVersion -eq $script:previousVersion } 60) "$script:previousVersion records itself as the last version run"
+    }
+
+    Write-Output "== Previous release -> $ReleaseVersion by running its Setup over it"
+    Start-PreviousUser
+    $hashes = Get-KeptHashes
+    # Over the running copy, as someone who didn't quit it first would.
+    $started = Get-Date
+    $setupProcess = Start-Process $Setup -ArgumentList '--silent' -PassThru
+    $askedToDelete = $false
+    while (-not $setupProcess.HasExited -and ((Get-Date) - $started).TotalSeconds -lt 300) {
+        if (Find-UninstallDialog 0) { $askedToDelete = $true }
+        Start-Sleep -Milliseconds 250
+    }
+    Write-Output ("      Setup took {0:N0} s" -f ((Get-Date) - $started).TotalSeconds)
+    Check ($setupProcess.HasExited -and $setupProcess.ExitCode -eq 0) 'Setup exits 0'
+    if (-not $setupProcess.HasExited -or $setupProcess.ExitCode -ne 0) {
+        # rc.4 failed here once with no clue; Velopack's own log says why.
+        if ($setupProcess.HasExited) { Write-Output "      exit code $($setupProcess.ExitCode)" }
+        Get-ChildItem $env:TEMP, $installDir, (Join-Path $env:LOCALAPPDATA 'velopack') -Filter '*.log' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*velopack*' -and $_.LastWriteTime -gt $started } |
+            ForEach-Object { Write-Output "      --- $($_.FullName)"; Get-Content $_.FullName -Tail 60 | ForEach-Object { "      $_" } }
+        Write-WhyGone
+    }
+    Check (-not $askedToDelete) 'it never asks "Also delete your data?"'
+    Check ((Get-InstalledVersion) -eq $ReleaseVersion) "$ReleaseVersion is installed"
+    if (-not (Get-Process VoiceCtrl -ErrorAction SilentlyContinue)) { Start-Process $exe -ArgumentList '--autostart' | Out-Null }
+    Test-MovedUser 'by Setup' $hashes
+    Stop-V4
+    Write-Output '== Uninstall, deleting data'
+    Uninstall-V4 'delete'
+    Check (Wait-Until { -not (Test-Path $dataRoot) } 10) "ticked: $dataRoot is deleted"
+
+    Write-Output "== Previous release -> $ReleaseVersion by its own update"
+    Start-PreviousUser
+    Stop-V4
+    $hashes = Get-KeptHashes
+    $env:VOICECTRL_UPDATE_FEED = (Resolve-Path $ReleaseFeed).Path
+    Start-V4
+    Check (Wait-Until { (Read-Log) -match "Updates: $([regex]::Escape($ReleaseVersion)) downloaded and verified" } 150) "$script:previousVersion finds $ReleaseVersion, downloads it and passes the signature check"
+    Stop-V4
+    Start-Process $exe -ArgumentList '--autostart' | Out-Null
+    Check (Wait-Until { (Get-InstalledVersion) -eq $ReleaseVersion } 120) "the next start installs $ReleaseVersion"
+    Test-MovedUser 'by update' $hashes
+    Remove-Item Env:\VOICECTRL_UPDATE_FEED
+    Write-Output '== Uninstall, no answer'
+    Uninstall-V4 'no answer'
+    Check ((Test-Path (Join-Path $dataRoot 'settings.json')) -and (Test-Path (Join-Path $dataRoot 'history.json'))) 'unticked: settings and Dictations are kept'
+}
 
 Write-Output ''
 if ($script:failures -gt 0) {

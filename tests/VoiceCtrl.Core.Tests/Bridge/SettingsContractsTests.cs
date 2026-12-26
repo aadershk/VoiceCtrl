@@ -1,6 +1,8 @@
 using VoiceCtrl.Core.Bridge;
 using VoiceCtrl.Core.Config;
 using VoiceCtrl.Core.Hotkey;
+using VoiceCtrl.Core.Interop;
+using VoiceCtrl.Core.Rewrite;
 
 namespace VoiceCtrl.Core.Tests.Bridge;
 
@@ -15,6 +17,21 @@ public class SettingsContractsTests
         Assert.Equal(["Ctrl"], view.Hotkey);
         Assert.Equal(["Left Ctrl", "Left Win"], view.TriggerKey);
         Assert.Equal(["Ctrl", "Shift", "V"], view.PasteAgain);
+    }
+
+    [Fact]
+    public void DictationView_ListsTheSavedRewrites_WithTheirKeys_AndWhichOnesWindowsRefused()
+    {
+        var section = new DictationSection { SavedRewrites = [SavedRewrite.Polish, SavedRewrite.AiPrompt with { Key = null }] };
+
+        DictationSettingsView view = DictationSettingsView.From(section, pasteAgainTaken: false, savedRewriteKeysTaken: [0, 1]);
+
+        Assert.Equal(["Polish", "AI prompt"], view.SavedRewrites.Select(r => r.Name));
+        Assert.Equal(["Win", "Alt"], view.SavedRewrites[0].Key!.Modifiers);
+        Assert.Equal("P", view.SavedRewrites[0].Key!.KeyLabel);
+        Assert.True(view.SavedRewrites[0].KeyTaken);
+        Assert.Null(view.SavedRewrites[1].Key);
+        Assert.False(view.SavedRewrites[1].KeyTaken);
     }
 
     [Fact]
@@ -41,13 +58,16 @@ public class SettingsContractsTests
         DictationSettingsView view = DictationSettingsView.From(new DictationSection(), false);
 
         Assert.Equal(["Left Ctrl", "Left Win"], view.TriggerKey);
-        Assert.Equal(["Left Ctrl", "Left Shift"], view.RewriteKey);
+        Assert.Equal(["Left Win", "Left Alt"], view.RewriteKey);
     }
 
     [Fact]
-    public void DictationView_FlagsTheRewriteDefaultOnlyWhenSeveralInputLanguagesAreInstalled()
+    public void DictationView_FlagsCtrlShiftRewriteKeysOnlyWhenSeveralInputLanguagesAreInstalled()
     {
-        var section = new DictationSection();
+        var section = new DictationSection
+        {
+            Hotkeys = new HotkeySettings { RewriteVks = [NativeMethods.VK_LCONTROL, NativeMethods.VK_LSHIFT], RewriteLabels = ["Left Ctrl", "Left Shift"] },
+        };
 
         DictationSettingsView several = DictationSettingsView.From(section, false, multipleInputLanguages: true);
         DictationSettingsView one = DictationSettingsView.From(section, false, multipleInputLanguages: false);
@@ -56,6 +76,11 @@ public class SettingsContractsTests
         Assert.Null(several.TriggerKeyConflict);
         Assert.Null(one.RewriteKeyConflict);
     }
+
+    /// <summary>4.1 · 43: the default Rewrite keys (Win + Alt) clash with nothing.</summary>
+    [Fact]
+    public void DictationView_TheDefaultRewriteKeys_AreNeverFlagged() =>
+        Assert.Null(DictationSettingsView.From(new DictationSection(), false, multipleInputLanguages: true).RewriteKeyConflict);
 
     [Fact]
     public void DictationView_RemovedTriggerKey_ShowsAsNotSet()

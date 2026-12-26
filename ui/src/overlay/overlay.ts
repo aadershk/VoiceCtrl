@@ -22,6 +22,8 @@ import {
   LAYERS,
   layerFor,
   liveText,
+  NAME_GAP,
+  NAME_MAX_WIDTH,
   NOTICES,
   noticeText,
   pillParts,
@@ -35,7 +37,9 @@ import type { Layer } from "./layout";
 
 export type OverlayAction =
   | { kind: "start" | "cancel" | "finish" | "press" | "openKeySettings" }
-  | { kind: "retry" | "dismiss" | "undo"; failedId: string };
+  | { kind: "retry" | "dismiss" | "undo"; failedId: string }
+  | { kind: "seeChanges"; dictationId: string }
+  | { kind: "answerPricier"; allow: boolean };
 
 export interface OverlayHostPort {
   /** A click on one of the pill's buttons. */
@@ -120,6 +124,7 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
   const timer = q<HTMLElement>(".ov-timer");
   const reason = q<HTMLElement>(".ov-reason");
   const notice = q<HTMLElement>(".ov-notice");
+  const words = q<HTMLElement>(".ov-writing-words");
   const levelBars = [...stage.querySelectorAll<HTMLElement>(".ov-level .ov-bar")];
   const layers = new Map(LAYERS.map((layer) => [layer, q<HTMLElement>(`[data-layer="${layer}"]`)]));
 
@@ -137,9 +142,26 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
   let shown = [0, 0, 0];
   let levelFrame = 0;
   let levelInterval = 0;
+  /** A Saved rewrite's name as shown on the Transcribing pill, in pixels; 0 while none is. */
+  let nameWidth = 0;
 
   // Notices and Failed are as wide as their words; the layers size to their content.
   const measure = (name: Layer) => Math.ceil(layers.get(name)!.scrollWidth);
+
+  /** The Transcribing words: "Writing email" for an Email request, a Saved rewrite's name (4.1 ·
+   *  19), or none. A name is measured, and the layer is widened to hold it beside the bars. */
+  function setWords(next: OverlayState) {
+    const name = next.phase === "transcribing" && !next.writing ? (next.rewriteName ?? "") : "";
+    vis.classList.toggle("ov-named", name.length > 0);
+    words.textContent = next.writing ? "Writing email" : name;
+    measureName();
+  }
+
+  function measureName() {
+    const shown = vis.classList.contains("ov-named");
+    nameWidth = shown ? Math.min(NAME_MAX_WIDTH, Math.ceil(words.offsetWidth)) : 0;
+    layers.get("transcribing")!.style.width = shown ? `${WIDTHS.transcribing.hover + nameWidth + NAME_GAP}px` : "";
+  }
 
   function applyGeometry(width: number) {
     const parts = pillParts(width, dock);
@@ -156,7 +178,7 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
   }
 
   function currentWidth() {
-    return pillWidth(layer, hovered, isMeasured(layer) ? measure(layer) : 0, state?.locked === true, state?.writing === true);
+    return pillWidth(layer, hovered, isMeasured(layer) ? measure(layer) : 0, state?.locked === true, state?.writing === true, nameWidth);
   }
 
   function reportHitRect() {
@@ -184,19 +206,30 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
     vis.classList.remove("ov-instant");
   }
 
+  // An app's name comes from its exe, which anyone can label: shown as text, never as markup.
+  function escapeHtml(text: string): string {
+    return text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+  }
+
   function fillContent(next: OverlayState) {
     if (next.phase === "failed") reason.textContent = FAILURE_TEXT[next.failureReason ?? "serviceError"];
     if (next.phase === "notice" && next.notice) {
       const copy = NOTICES[next.notice];
-      const content = `${copy.icon ? iconMarkup(copy.icon, 14) : ""}<span>${noticeText(next.notice, next.noticeKey)}</span>`;
+      const words = noticeText(next.notice, next.noticeKey, next.noticeApp, { unavailable: next.unavailableProvider, pricier: next.pricierProvider });
+      const content = `${copy.icon ? iconMarkup(copy.icon, 14) : ""}<span>${escapeHtml(words)}</span>`;
       notice.innerHTML = copy.opensKeySettings
         ? `<button class="ov-link" data-action="openKeySettings">${content}</button>`
         : copy.hasCancel
           ? `${content}<button class="ov-ghost" data-action="cancel">Cancel</button>`
           : copy.hasUndo
             ? `${content}<button class="ov-ghost" data-action="undo">Undo</button>`
-            : content;
-      layers.get("notice")!.classList.toggle("ov-has-action", copy.hasCancel === true || copy.hasUndo === true);
+            : copy.hasChanges
+              ? `${content}<button class="ov-ghost" data-action="seeChanges">See what changed</button>`
+              : copy.asksPricier
+                ? `${content}<button class="ov-ghost" data-action="allowPricier">Yes</button><button class="ov-ghost" data-action="stayOffline">No</button>`
+                : content;
+      const hasAction = copy.hasCancel === true || copy.hasUndo === true || copy.hasChanges === true || copy.asksPricier === true;
+      layers.get("notice")!.classList.toggle("ov-has-action", hasAction);
     }
   }
 
@@ -281,20 +314,27 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
     else if (action === "cancel" && state.canCancel) host.act({ kind: "cancel" });
     else if (action === "finish" && state.canFinish) host.act({ kind: "finish" });
     else if (action === "openKeySettings") host.act({ kind: "openKeySettings" });
+    else if (action === "seeChanges" && state.canSeeChanges && state.dictationId) host.act({ kind: "seeChanges", dictationId: state.dictationId });
+    else if ((action === "allowPricier" || action === "stayOffline") && state.canAnswerPricier) host.act({ kind: "answerPricier", allow: action === "allowPricier" });
     else if ((action === "retry" && state.canRetry) || (action === "dismiss" && state.canDismiss) || (action === "undo" && state.canUndo)) {
       if (state.failedId) host.act({ kind: action, failedId: state.failedId });
     }
   }
 
-  // Words are measured when they are shown; a font that arrives later changes their width. Only the
-  // notices that end in Cancel are re-measured: the other layers keep the widths their approved
-  // screenshots were taken at.
-  void document.fonts?.ready.then(() => {
-    if (state && state.phase !== "hidden" && state.phase !== "handle" && layers.get("notice")!.classList.contains("ov-has-action") && layer === "notice") {
+  // Words are measured when they are shown. A face still loading then is laid out in the fallback
+  // font, a few pixels narrower, so Notices and Failed are measured again when the faces arrive
+  // (VED-96: which of the two widths the pill got was a race, and it made screenshots flaky).
+  // `loadingdone` rather than `fonts.ready`: a ready promise taken before any face starts loading
+  // has already resolved.
+  const remeasure = () => {
+    const named = layer === "transcribing" && vis.classList.contains("ov-named");
+    if (named) measureName();
+    if (state && state.phase !== "hidden" && state.phase !== "handle" && (isMeasured(layer) || named)) {
       applyGeometry(currentWidth());
       reportHitRect();
     }
-  });
+  };
+  document.fonts?.addEventListener("loadingdone", remeasure);
 
   return {
     render(next) {
@@ -302,6 +342,8 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
       state = next;
       const nextLayer = layerFor(next.phase);
       clearTimeout(exitTimer);
+      // Before any geometry: a name's width is part of the Transcribing pill's.
+      if (next.phase === "transcribing" || previous?.phase === "transcribing") setWords(next);
 
       // The pill was on screen before this view: any phase but hidden, and the handle only
       // under the pointer.
@@ -346,7 +388,15 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
       // An Email request's email being written (ticket 57): Transcribing, saying so.
       vis.classList.toggle("ov-writing", next.writing);
 
-      if (previous?.phase !== next.phase || previous?.notice !== next.notice || previous?.failureReason !== next.failureReason || previous?.rewrite !== next.rewrite || previous?.locked !== next.locked || previous?.writing !== next.writing) {
+      if (
+        previous?.phase !== next.phase ||
+        previous?.notice !== next.notice ||
+        previous?.failureReason !== next.failureReason ||
+        previous?.rewrite !== next.rewrite ||
+        previous?.locked !== next.locked ||
+        previous?.writing !== next.writing ||
+        previous?.rewriteName !== next.rewriteName
+      ) {
         live.textContent = liveText(next);
       }
 
@@ -431,6 +481,7 @@ export function createOverlay(stage: HTMLElement, host: OverlayHostPort): Overla
       stopLevel();
       clearInterval(clockTimer);
       clearTimeout(exitTimer);
+      document.fonts?.removeEventListener("loadingdone", remeasure);
       stage.innerHTML = "";
     },
   };

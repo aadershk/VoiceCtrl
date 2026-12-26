@@ -1,6 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OverlayState } from "../src/bridge/contracts.g";
-import { barScales, BAR_FLOOR, formatElapsed, liveText, LOCK_EXTRA, noticeText, pillParts, pillRect, pillWidth, WRITING_EXTRA } from "../src/overlay/layout";
+import {
+  barScales,
+  BAR_FLOOR,
+  formatElapsed,
+  liveText,
+  LOCK_EXTRA,
+  NAME_GAP,
+  NAME_MAX_WIDTH,
+  noticeText,
+  pillParts,
+  pillRect,
+  pillWidth,
+  WRITING_EXTRA,
+} from "../src/overlay/layout";
 import { createOverlay } from "../src/overlay/overlay";
 import type { Overlay, OverlayAction } from "../src/overlay/overlay";
 
@@ -14,15 +27,22 @@ function state(partial: Partial<OverlayState> & Pick<OverlayState, "phase">): Ov
     canDismiss: false,
     canFinish: false,
     canUndo: false,
+    canAnswerPricier: false,
+    unavailableProvider: null,
+    pricierProvider: null,
     listeningSinceMs: null,
     failureReason: null,
     failedId: null,
     notice: null,
     noticeKey: null,
+    noticeApp: null,
     afterCancel: false,
     rewrite: false,
     locked: false,
     writing: false,
+    canSeeChanges: false,
+    rewriteName: null,
+    dictationId: null,
     ...partial,
   };
 }
@@ -55,6 +75,15 @@ describe("Overlay layout (DESIGN §9)", () => {
     expect(liveText(state({ phase: "notice", notice: "stillWriting" }))).toBe("Still writing");
   });
 
+  it("makes room for a Saved rewrite's name on the Transcribing pill, up to a cap (4.1 · 19)", () => {
+    expect(pillWidth("transcribing", false, 0, false, false, 44)).toBe(56 + 44 + NAME_GAP);
+    expect(pillWidth("transcribing", true, 0, false, false, 44)).toBe(88 + 44 + NAME_GAP);
+    expect(pillWidth("transcribing", false, 0, false, false, 400)).toBe(56 + NAME_MAX_WIDTH + NAME_GAP);
+    expect(pillWidth("transcribing", false, 0, false, false, 0)).toBe(56);
+    expect(liveText(state({ phase: "transcribing", rewrite: true, rewriteName: "Polish" }))).toBe("Rewriting with Polish");
+    expect(liveText(state({ phase: "notice", notice: "rewritten" }))).toBe("Rewritten");
+  });
+
   it("puts the pill 32 px above the window's bottom, centred", () => {
     expect(pillRect(32)).toEqual({ x: 144, y: 32, width: 32, height: 32 });
   });
@@ -71,22 +100,31 @@ describe("Overlay layout (DESIGN §9)", () => {
     expect(liveText(state({ phase: "listening" }))).toBe("Listening");
     expect(liveText(state({ phase: "notice", notice: "nothingToRewrite" }))).toBe("Select text to rewrite");
     expect(liveText(state({ phase: "notice", notice: "rewriteFailed" }))).toBe("Couldn't rewrite · Text unchanged");
-    expect(liveText(state({ phase: "notice", notice: "rewriteNeedsLanguageModel" }))).toBe("Turn on Smart cleanup to rewrite offline");
+    expect(liveText(state({ phase: "notice", notice: "rewriteNeedsLanguageModel" }))).toBe("Set How polished to Light to rewrite offline");
   });
 
   it("gives each nothing-heard notice its own words", () => {
     expect(liveText(state({ phase: "notice", notice: "noMicAudio" }))).toBe("No audio from the mic · Is it muted?");
     expect(liveText(state({ phase: "notice", notice: "noWordsHeard" }))).toBe("No words heard · Try again");
     expect(liveText(state({ phase: "notice", notice: "micStopped" }))).toBe("Mic stopped · Nothing pasted");
-    expect(liveText(state({ phase: "notice", notice: "takingLonger" }))).toBe("Taking longer than usual");
     expect(liveText(state({ phase: "notice", notice: "stillTranscribing" }))).toBe("Still transcribing");
     expect(liveText(state({ phase: "notice", notice: "selectTextboxFirst" }))).toBe("Select a textbox first · Copied");
+  });
+
+  it("names the start app on Ready for, and the Paste Again key on Rewrite kept", () => {
+    expect(liveText(state({ phase: "notice", notice: "readyFor", noticeApp: "Slack" }))).toBe("Ready for Slack");
+    expect(noticeText("readyFor", null, null)).toBe("Ready to paste");
+    expect(noticeText("startBoxGone", "Ctrl+Shift+V")).toBe("Couldn't find where you started");
+    expect(noticeText("rewriteKept", "Ctrl+Shift+V")).toBe("Rewrite kept · Ctrl+Shift+V to paste again");
+    expect(noticeText("rewriteKept", null)).toBe("Rewrite kept");
   });
 
   it("names the Paste Again key in Paste failed, when the host sends one", () => {
     expect(noticeText("pasteFailed", "Ctrl+Shift+V")).toBe("Paste failed · Ctrl+Shift+V to paste again");
     expect(noticeText("pasteFailed", null)).toBe("Paste failed");
     expect(noticeText("copyFailed", "Ctrl+Shift+V")).toBe("Copy failed · Try again");
+    // 4.1 · 40: an email that couldn't be written keeps the words said, for Paste Again.
+    expect(noticeText("emailNotWritten", "Ctrl+Shift+V")).toBe("Email not written · Ctrl+Shift+V to paste again");
     expect(liveText(state({ phase: "notice", notice: "pasteFailed", noticeKey: "Ctrl+Alt+P" }))).toBe(
       "Paste failed · Ctrl+Alt+P to paste again",
     );
@@ -263,12 +301,36 @@ describe("Overlay page", () => {
   });
 
   it("drops the Cancel button again for a notice without one", () => {
-    overlay.render(state({ phase: "notice", notice: "takingLonger", canCancel: true }));
+    overlay.render(state({ phase: "notice", notice: "stillTranscribing", canCancel: true }));
     overlay.render(state({ seq: 2, phase: "notice", notice: "noWordsHeard" }));
 
     const layer = stage.querySelector('[data-layer="notice"]')!;
     expect(layer.querySelector(".ov-ghost")).toBeNull();
     expect(layer.classList.contains("ov-has-action")).toBe(false);
+  });
+
+  // VED-96: a notice shown while the bundled face is loading is measured in the narrower fallback
+  // font; it must take its real width once the face arrives, whatever the notice.
+  it.each([
+    { name: "a notice", view: state({ phase: "notice", notice: "pasteFailed" }), layer: "notice", fallback: 104, real: 110 },
+    { name: "a Failed reason", view: state({ phase: "failed", failureReason: "serviceError" }), layer: "failed", fallback: 196, real: 203 },
+  ])("measures $name again once the fonts have loaded", ({ view, layer, fallback, real }) => {
+    overlay.dispose();
+    const fonts = new EventTarget();
+    // jsdom has no FontFaceSet.
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    onTestFinished(() => void delete (document as { fonts?: unknown }).fonts);
+    let width = fallback;
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.layer === layer ? width : 0;
+    });
+    overlay = createOverlay(stage, { act: () => undefined, reportHitRect: (rect) => rects.push(rect), painted: () => undefined });
+
+    overlay.render(view);
+    width = real;
+    fonts.dispatchEvent(new Event("loadingdone"));
+
+    expect(rects.map((rect) => rect.width)).toEqual([fallback, real]);
   });
 
   it("retries and dismisses the Failed Dictation it shows", () => {
@@ -298,6 +360,55 @@ describe("Overlay page", () => {
     expect(layer.textContent).toBe("CancelledUndo");
     expect(layer.classList.contains("ov-has-action")).toBe(true);
     expect(acts).toEqual([{ kind: "undo", failedId: "abc" }]);
+  });
+
+  it("shows Rewritten with See what changed, which opens that Dictation's changes (4.1 · 19)", () => {
+    overlay.render(state({ phase: "notice", notice: "rewritten", canSeeChanges: true, dictationId: "d1" }));
+    pointAt('[data-layer="notice"] .ov-ghost');
+
+    overlay.pointer("down", 200, 48);
+    overlay.pointer("up", 200, 48);
+
+    const layer = stage.querySelector('[data-layer="notice"]')!;
+    expect(layer.textContent).toBe("RewrittenSee what changed");
+    expect(layer.classList.contains("ov-has-action")).toBe(true);
+    expect(acts).toEqual([{ kind: "seeChanges", dictationId: "d1" }]);
+  });
+
+  it.each([
+    ["Yes", true],
+    ["No", false],
+  ])("asks before a pricier provider, and %s answers it (4.1 · 83)", (label, allow) => {
+    overlay.render(state({
+      phase: "notice", notice: "usePricierProvider", canAnswerPricier: true, unavailableProvider: "Gemini", pricierProvider: "OpenAI",
+    }));
+    const layer = stage.querySelector('[data-layer="notice"]')!;
+    expect(layer.textContent).toBe("OpenAI costs more · Use it?YesNo");
+
+    const button = [...layer.querySelectorAll<HTMLElement>(".ov-ghost")].find((b) => b.textContent === label)!;
+    pointAt(`[data-layer="notice"] [data-action="${button.dataset.action}"]`);
+    overlay.pointer("down", 200, 48);
+    overlay.pointer("up", 200, 48);
+
+    expect(acts).toEqual([{ kind: "answerPricier", allow }]);
+  });
+
+  it("names the Saved rewrite on the Transcribing pill and widens it to fit the name", () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("ov-writing-words") ? 44 : 0;
+    });
+
+    overlay.render(state({ phase: "transcribing", canCancel: true, rewrite: true, rewriteName: "Polish" }));
+
+    const words = stage.querySelector(".ov-writing-words")!;
+    expect(words.textContent).toBe("Polish");
+    expect(stage.querySelector(".ov-vis")!.classList.contains("ov-named")).toBe(true);
+    expect(rects.at(-1)?.width).toBe(56 + 44 + NAME_GAP);
+    expect(stage.querySelector<HTMLElement>('[data-layer="transcribing"]')!.style.width).toBe(`${88 + 44 + NAME_GAP}px`);
+
+    overlay.render(state({ seq: 2, phase: "transcribing", canCancel: true }));
+    expect(stage.querySelector(".ov-vis")!.classList.contains("ov-named")).toBe(false);
+    expect(rects.at(-1)?.width).toBe(56);
   });
 
   it("says the limit notices in words", () => {

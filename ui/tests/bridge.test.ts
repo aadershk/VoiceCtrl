@@ -88,8 +88,9 @@ describe("mock host", () => {
       themePreference: "light",
       reducedMotion: false,
       version: "4.0.0",
-      status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: null, provider: "Gemini" },
+      status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: null, provider: "Gemini", usedUp: null },
       updatedTo: null,
+      updateNote: null,
     });
     expect(host.calls.map((c) => c.name)).toEqual(["app.ready"]);
   });

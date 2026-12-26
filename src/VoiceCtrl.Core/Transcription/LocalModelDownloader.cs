@@ -15,29 +15,18 @@ namespace VoiceCtrl.Core.Transcription;
 public static class LocalModelDownloader
 {
 
-    // Matches the "~650-700MB" figure already quoted in the README and the old setup console
-    // banner. Only used to compute a display percentage, never trusted for correctness: the
-    // real files can end up slightly larger or smaller than this as the model is updated
-    // upstream, so ComputeDisplayPercent below is clamped and DownloadAllAsync itself is the
-    // only thing allowed to signal "done".
-    public const long ApproxTotalBytes = 700L * 1024 * 1024;
-
-    /// <summary>Where the default-variant model lives, computed without an AppConfig. First-run
-    /// setup needs this before any config has been loaded.</summary>
-    public static string DefaultModelDirectory =>
-        Path.Combine(UserDataPaths.Models, ConfigLoader.DefaultLocalModelVariant);
+    /// <summary>Where Setup puts the English model, computed without an AppConfig. First-run setup
+    /// needs this before any config has been loaded.</summary>
+    public static string DefaultModelDirectory => OfflineModels.English.PathUnder(UserDataPaths.Models);
 
     public static bool IsFullyDownloaded(string modelDirectory, OfflineModel? model = null) =>
         (model ?? OfflineModels.English).Files.All(file => File.Exists(Path.Combine(modelDirectory, file.Local)));
 
-    /// <summary>Clamped to 99 while a download is in progress: ApproxTotalBytes is only an
-    /// estimate, so this must never be able to claim "100%/done" before DownloadAllAsync has
-    /// actually returned.</summary>
-    public static int ComputeDisplayPercent(long bytesSoFar)
-    {
-        int percent = (int)(bytesSoFar * 100 / ApproxTotalBytes);
-        return Math.Clamp(percent, 0, 99);
-    }
+    /// <summary>An English model Offline can run is on disk under <paramref name="modelsRoot"/>: 4.1's,
+    /// or 4.0's on an install that has it, which keeps it until the person takes the new one (4.1 · 35).</summary>
+    public static bool HasEnglishModel(string modelsRoot) =>
+        IsFullyDownloaded(OfflineModels.English.PathUnder(modelsRoot), OfflineModels.English) ||
+        IsFullyDownloaded(OfflineModels.LegacyEnglish.PathUnder(modelsRoot), OfflineModels.LegacyEnglish);
 
     /// <summary>A connection that sends nothing for this long counts as dropped.</summary>
     public static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(30);
@@ -85,8 +74,8 @@ public static class LocalModelDownloader
                     continue;
                 }
 
-                bytesSoFar = await DownloadFileAsync(
-                    model.Repo, file, destinationPath, bytesSoFar, httpClient, progress, stallTimeout ?? DefaultStallTimeout, cancellationToken)
+                bytesSoFar = await DownloadCheckedFileAsync(
+                    model, file, destinationPath, bytesSoFar, httpClient, progress, stallTimeout ?? DefaultStallTimeout, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -96,8 +85,46 @@ public static class LocalModelDownloader
         }
     }
 
+    /// <summary>
+    /// Downloads one file and checks it against its hash. A file that doesn't match is deleted and
+    /// fetched once more from the start: the usual cause is a resumed download whose two halves
+    /// don't belong together, or a connection that closed early without an error. A second
+    /// mismatch fails the download, which Setup and Settings show as stopped, with Try again.
+    /// </summary>
+    private static async Task<long> DownloadCheckedFileAsync(
+        OfflineModel model,
+        OfflineModelFile file,
+        string destinationPath,
+        long bytesSoFar,
+        HttpClient httpClient,
+        IProgress<long>? progress,
+        TimeSpan stallTimeout,
+        CancellationToken cancellationToken)
+    {
+        const int Attempts = 2;
+        for (int attempt = 1; ; attempt++)
+        {
+            bytesSoFar = await DownloadFileAsync(model, file, destinationPath, bytesSoFar, httpClient, progress, stallTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (file.Sha256 is not { } expected || await HashMatchesAsync(destinationPath, expected, cancellationToken).ConfigureAwait(false))
+            {
+                SimpleFileLogger.LogInfo($"Downloaded offline model file {file.Remote}.");
+                return bytesSoFar;
+            }
+
+            bytesSoFar -= FileLength(destinationPath) ?? 0;
+            File.Delete(destinationPath);
+            if (attempt == Attempts)
+            {
+                throw new InvalidDataException($"The downloaded file {file.Remote} does not match its expected checksum.");
+            }
+
+            SimpleFileLogger.LogInfo($"Offline model file {file.Remote} did not match its checksum; downloading it again from the start.");
+        }
+    }
+
     private static async Task<long> DownloadFileAsync(
-        string repo,
+        OfflineModel model,
         OfflineModelFile file,
         string destinationPath,
         long bytesSoFar,
@@ -107,7 +134,7 @@ public static class LocalModelDownloader
         CancellationToken cancellationToken)
     {
         string fileName = file.Remote;
-        string url = file.Url ?? $"https://huggingface.co/{repo}/resolve/main/{fileName}";
+        string url = file.Url ?? $"https://huggingface.co/{model.Repo}/resolve/{model.Revision}/{fileName}";
         string tempPath = destinationPath + ".download";
         long partial = FileLength(tempPath) ?? 0;
 
@@ -156,13 +183,6 @@ public static class LocalModelDownloader
         }
 
         File.Move(tempPath, destinationPath, overwrite: true);
-        if (file.Sha256 is { } expected && !await HashMatchesAsync(destinationPath, expected, cancellationToken).ConfigureAwait(false))
-        {
-            File.Delete(destinationPath);
-            throw new InvalidDataException($"The downloaded file {fileName} does not match its expected checksum.");
-        }
-
-        SimpleFileLogger.LogInfo($"Downloaded offline model file {fileName}.");
         return bytesSoFar;
     }
 

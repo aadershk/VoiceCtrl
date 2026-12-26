@@ -151,15 +151,18 @@ export interface DialogProps {
   title: string;
   children: ReactNode;
   confirmLabel: string;
+  /** False for the one confirm that loses nothing (How polished's download, 4.1 · 44). */
+  danger?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 /**
  * Dialog (§8): centred on `--scrim`, Sora 20 title, Cancel focused by default. Only Clear all
- * Dictations uses one (§11: undo instead of confirm everywhere else), so it is always destructive.
+ * Dictations uses one (§11: undo instead of confirm everywhere else), so it is destructive unless
+ * told otherwise.
  */
-export function Dialog({ open, title, children, confirmLabel, onConfirm, onCancel }: DialogProps) {
+export function Dialog({ open, title, children, confirmLabel, danger = true, onConfirm, onCancel }: DialogProps) {
   const titleId = useId();
   const { mounted, ref } = usePresence<HTMLDivElement>(open, {
     enter: (scrim) => {
@@ -218,7 +221,7 @@ export function Dialog({ open, title, children, confirmLabel, onConfirm, onCance
           <Button ref={cancelRef} variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={onConfirm}>
+          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

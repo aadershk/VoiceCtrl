@@ -2,7 +2,7 @@ import type { ModelDownloadStatus } from "../bridge/contracts.g";
 
 const MiB = 1024 * 1024;
 
-/** Whole megabytes as the board writes them ("312 of 700 MB"). */
+/** Whole megabytes as the board writes them ("312 of 632 MB"). */
 export function megabytes(bytes: number): number {
   return Math.round(bytes / MiB);
 }

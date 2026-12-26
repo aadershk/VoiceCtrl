@@ -1,5 +1,7 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using VoiceCtrl.Core.Config;
 using Xunit;
 
@@ -17,26 +19,39 @@ public sealed class SecretsStoreTests : IDisposable
     public SecretsStoreTests() => Directory.CreateDirectory(_dir);
 
     [Fact]
-    public void NoFile_BothKeysAreEmpty()
+    public void NoFile_TheKeyIsEmpty()
     {
         SecretsStore secrets = SecretsStore.Load(SecretsPath);
 
         Assert.Equal(string.Empty, secrets.GeminiApiKey);
-        Assert.Equal(string.Empty, secrets.TypeSafeApiKey);
         Assert.False(File.Exists(SecretsPath));
     }
 
     [Fact]
-    public void BothKeys_SurviveAReload()
+    public void TheKey_SurvivesAReload()
     {
         SecretsStore secrets = SecretsStore.Load(SecretsPath);
 
         secrets.SetGeminiApiKey(GeminiKey);
-        secrets.SetTypeSafeApiKey(TypeSafeKey);
         SecretsStore reloaded = SecretsStore.Load(SecretsPath);
 
         Assert.Equal(GeminiKey, reloaded.GeminiApiKey);
-        Assert.Equal(TypeSafeKey, reloaded.TypeSafeApiKey);
+    }
+
+    [Fact]
+    public void A_TypeSafeKeyLeftBy40_IsDeleted_AndTheOtherKeysStay()
+    {
+        // 4.0's Dictionary Suggestions saved one; 4.1 removed them (4.1 · 22).
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(new { version = 1, geminiApiKey = GeminiKey, typeSafeApiKey = TypeSafeKey });
+        File.WriteAllBytes(SecretsPath, ProtectedData.Protect(json, "VoiceCtrl.secrets.v1"u8.ToArray(), DataProtectionScope.CurrentUser));
+
+        SecretsStore secrets = SecretsStore.Load(SecretsPath);
+
+        Assert.Equal(GeminiKey, secrets.GeminiApiKey);
+        Assert.DoesNotContain(TypeSafeKey, secrets.AllKeys);
+        string onDisk = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(SecretsPath), "VoiceCtrl.secrets.v1"u8.ToArray(), DataProtectionScope.CurrentUser));
+        Assert.DoesNotContain(TypeSafeKey, onDisk, StringComparison.Ordinal);
+        Assert.Contains(GeminiKey, onDisk, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -84,7 +99,7 @@ public sealed class SecretsStoreTests : IDisposable
 
         secrets.SetGeminiApiKey(GeminiKey);
         secrets.SetGeminiApiKey(GeminiKey);
-        secrets.SetTypeSafeApiKey(TypeSafeKey);
+        secrets.SetGeminiApiKey(string.Empty);
 
         Assert.Equal(2, raised);
     }

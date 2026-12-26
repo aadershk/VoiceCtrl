@@ -64,6 +64,11 @@ export const LOCK_EXTRA = 22;
  *  written (ticket 57): the words and the layer's 8 px gap. */
 export const WRITING_EXTRA = 74;
 
+/** A Saved rewrite's name on the Transcribing pill (4.1 · 19): its words are as wide as the name,
+ *  up to this many pixels (a longer name ends in an ellipsis), plus the layer's 8 px gap. */
+export const NAME_MAX_WIDTH = 160;
+export const NAME_GAP = 8;
+
 /** The layer a phase shows; Hidden shows none (the last layer stays while it fades). The handle's
  *  pill is the Ready tile, shown while the pointer is over it. */
 export function layerFor(phase: OverlayPhase): Layer | null {
@@ -81,14 +86,17 @@ export function isMeasured(layer: Layer): layer is "notice" | "failed" {
   return layer === "notice" || layer === "failed";
 }
 
-/** The pill's width for a layer. `measured` is the layer's natural width, for measured layers. */
-export function pillWidth(layer: Layer, hovered: boolean, measured: number, locked = false, writing = false): number {
+/** The pill's width for a layer. `measured` is the layer's natural width, for measured layers;
+ *  `nameWidth` is a Saved rewrite's name as the Transcribing pill shows it, 0 for none. */
+export function pillWidth(layer: Layer, hovered: boolean, measured: number, locked = false, writing = false, nameWidth = 0): number {
   if (layer === "notice") return measured;
   if (layer === "failed") return Math.max(WIDTHS.failed.rest, measured);
   const width = WIDTHS[layer];
   const base = hovered && revealsOnHover(layer) ? width.hover : width.rest;
   if (layer === "listening" && locked) return base + LOCK_EXTRA;
-  return layer === "transcribing" && writing ? base + WRITING_EXTRA : base;
+  if (layer !== "transcribing") return base;
+  if (writing) return base + WRITING_EXTRA;
+  return nameWidth > 0 ? base + Math.min(nameWidth, NAME_MAX_WIDTH) + NAME_GAP : base;
 }
 
 /**
@@ -156,10 +164,14 @@ export interface NoticeCopy {
   text: string;
   /** "Add an API key" is a button: it opens Settings at the key row. */
   opensKeySettings: boolean;
-  /** "Still transcribing", "Still writing" and "Taking longer than usual" end in a Cancel button. */
+  /** "Still transcribing", "Still writing" and "Ready for <app>" end in a Cancel button. */
   hasCancel?: boolean;
   /** "Cancelled" ends in an Undo button: the recording was kept and Undo transcribes it. */
   hasUndo?: boolean;
+  /** "Rewritten" ends in "See what changed": it opens the Hub at that Dictation's changes. */
+  hasChanges?: boolean;
+  /** The pricier-provider question ends in "Yes" and "No" (4.1 · 83). */
+  asksPricier?: boolean;
 }
 
 /** The "icon + few words" messages (DESIGN §9, §12). */
@@ -170,26 +182,54 @@ export const NOTICES: Record<OverlayNotice, NoticeCopy> = {
   pasteFailed: { icon: "overlayAlert", text: "Paste failed", opensKeySettings: false },
   copyFailed: { icon: "overlayAlert", text: "Copy failed · Try again", opensKeySettings: false },
   nothingToRewrite: { icon: "overlayAlert", text: "Select text to rewrite", opensKeySettings: false },
-  rewriteNeedsLanguageModel: { icon: "overlayAlert", text: "Turn on Smart cleanup to rewrite offline", opensKeySettings: false },
+  rewriteNeedsLanguageModel: { icon: "overlayAlert", text: "Set How polished to Light to rewrite offline", opensKeySettings: false },
   rewriteFailed: { icon: "overlayAlert", text: "Couldn't rewrite · Text unchanged", opensKeySettings: false },
-  emailNotWritten: { icon: "overlayAlert", text: "Couldn't write the email · Try again", opensKeySettings: false },
+  emailNotWritten: { icon: "overlayAlert", text: "Email not written", opensKeySettings: false },
   selectTextboxFirst: { icon: "overlayAlert", text: "Select a textbox first · Copied", opensKeySettings: false },
   noMicAudio: { icon: "overlayMicOff", text: "No audio from the mic · Is it muted?", opensKeySettings: false },
   noWordsHeard: { icon: "overlayMicOff", text: "No words heard · Try again", opensKeySettings: false },
   micStopped: { icon: "overlayMicOff", text: "Mic stopped · Nothing pasted", opensKeySettings: false },
   stillTranscribing: { icon: null, text: "Still transcribing", opensKeySettings: false, hasCancel: true },
   stillWriting: { icon: null, text: "Still writing", opensKeySettings: false, hasCancel: true },
-  takingLonger: { icon: null, text: "Taking longer than usual", opensKeySettings: false, hasCancel: true },
   cancelledUndo: { icon: null, text: "Cancelled", opensKeySettings: false, hasUndo: true },
   recordingLimitSoon: { icon: "overlayAlert", text: "Under a minute left to record", opensKeySettings: false },
   recordingLimitReached: { icon: "overlayAlert", text: "20 minute limit reached · Pasted", opensKeySettings: false },
+  // Paste where I started (ticket 08). "Ready for" is followed by the start app's name.
+  readyFor: { icon: "copy", text: "Ready for", opensKeySettings: false, hasCancel: true },
+  startBoxGone: { icon: "overlayAlert", text: "Couldn't find where you started", opensKeySettings: false },
+  rewriteKept: { icon: "overlayAlert", text: "Rewrite kept", opensKeySettings: false },
+  // Once per install, the first time a long Dictation is pasted without Smart cleanup (4.1 · 10).
+  lighterCleanup: { icon: "overlayAlert", text: "Long Dictations get a lighter cleanup on this PC", opensKeySettings: false },
+  // A Saved rewrite was pasted (4.1 · 19): for a few seconds the pill offers its changes.
+  rewritten: { icon: null, text: "Rewritten", opensKeySettings: false, hasChanges: true },
+  // Once, to a 4.0 user who held the old Rewrite keys (4.1 · 43): the host sends the new keys.
+  rewriteKeyMoved: { icon: null, text: "Rewrite is now", opensKeySettings: false },
+  // Memory (4.1 · 66), each once until memory has room again: the model ran on a nearly full PC,
+  // or was left out because running it could have hung the PC.
+  memoryNearlyFull: { icon: "overlayAlert", text: "Memory is nearly full · cleanup may get lighter", opensKeySettings: false },
+  memoryCritical: { icon: "overlayAlert", text: "PC memory is nearly full · lighter cleanup for now", opensKeySettings: false },
+  // Pasted from Offline with a pricier provider's key held back (4.1 · 83): asked until answered.
+  // Owner's pick of the wordings that fit the 320 px pill: the full sentence measured 517 px.
+  usePricierProvider: { icon: null, text: "Another provider costs more · Use it?", opensKeySettings: false, asksPricier: true },
 };
 
-/** The words of a notice. "Paste failed" names the Paste Again key when the host sent it, so the
- *  way to recover is on the pill. */
-export function noticeText(notice: OverlayNotice, key: string | null): string {
+/** The notices that end in the Paste Again key when the host sent it. */
+const NAMES_PASTE_AGAIN: readonly OverlayNotice[] = ["pasteFailed", "rewriteKept", "emailNotWritten"];
+
+/** The words of a notice. "Paste failed", "Rewrite kept" and "Email not written" (its words are
+ *  kept) name the Paste Again key when the host
+ *  sent it, so the way to recover is on the pill; "Ready for" names the app the text waits for. */
+export function noticeText(
+  notice: OverlayNotice,
+  key: string | null,
+  app: string | null = null,
+  providers: { unavailable: string | null; pricier: string | null } = { unavailable: null, pricier: null },
+): string {
   const text = NOTICES[notice].text;
-  return notice === "pasteFailed" && key ? `${text} · ${key} to paste again` : text;
+  if (notice === "usePricierProvider" && providers.pricier) return `${providers.pricier} costs more · Use it?`;
+  if (notice === "readyFor") return app ? `${text} ${app}` : "Ready to paste";
+  if (notice === "rewriteKeyMoved") return key ? `${text} ${key}` : "The Rewrite keys moved";
+  return NAMES_PASTE_AGAIN.includes(notice) && key ? `${text} · ${key} to paste again` : text;
 }
 
 /** What the polite live region says for a state (research 11 "Interaction"). */
@@ -205,6 +245,7 @@ export function liveText(state: OverlayState): string {
       return state.rewrite ? "Listening for your edit" : "Listening";
     case "transcribing":
       if (state.writing) return "Writing your email";
+      if (state.rewriteName) return `Rewriting with ${state.rewriteName}`;
       return state.rewrite ? "Rewriting" : "Transcribing";
     case "pasted":
       return "Pasted";
@@ -213,7 +254,7 @@ export function liveText(state: OverlayState): string {
     case "failed":
       return `${FAILURE_TEXT[state.failureReason ?? "serviceError"]}. Retry available.`;
     case "notice":
-      return state.notice ? noticeText(state.notice, state.noticeKey) : "";
+      return state.notice ? noticeText(state.notice, state.noticeKey, state.noticeApp) : "";
   }
 }
 

@@ -51,7 +51,10 @@ internal sealed class TranscriptionSettingsCommands : IDisposable
 
         dispatcher.Handle<SetDefaultCleanup>(args =>
         {
-            Guard(() => _service.SetDefaultCleanup(args.Level));
+            // The level is checked at once; a model download it starts outlives the command.
+            Task download = Task.CompletedTask;
+            Guard(() => download = _service.SetDefaultCleanup(args.Level, args.Download));
+            _ = RunAsync("How polished", () => download);
             return Task.CompletedTask;
         });
 
@@ -94,6 +97,20 @@ internal sealed class TranscriptionSettingsCommands : IDisposable
             }
         });
 
+        dispatcher.Handle<ListNewerModels, NewerModels>(async _ => new NewerModels(await _service.NewerModelsAsync()));
+
+        dispatcher.Handle<PickModel, ModelPicked>(async args =>
+        {
+            try
+            {
+                return new ModelPicked(await _service.PickModelAsync(args.Model));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new BridgeCommandException("bad_args", ex.Message);
+            }
+        });
+
         dispatcher.Handle<PickOfflinePack>(args =>
         {
             if (!Enum.IsDefined(args.Pack))
@@ -112,6 +129,25 @@ internal sealed class TranscriptionSettingsCommands : IDisposable
             return Task.CompletedTask;
         });
 
+        // 4.1 · 35: 4.0's English or European model moves to 4.1's only when the person says so.
+        dispatcher.Handle<AcceptSpeechModelOffer>(args =>
+        {
+            _ = RunAsync("Speech model offer", _service.AcceptSpeechModelOffer);
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<DismissSpeechModelOffer>(_ =>
+        {
+            _service.DismissSpeechModelOffer();
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<DismissOnlineSuggestion>(_ =>
+        {
+            _service.DismissOnlineSuggestion();
+            return Task.CompletedTask;
+        });
+
         // Smart cleanup (ticket 37). A download outlives the command; progress and the end state
         // arrive as settings.transcription events.
         dispatcher.Handle<SetSmartCleanup>(args =>
@@ -120,14 +156,9 @@ internal sealed class TranscriptionSettingsCommands : IDisposable
             return Task.CompletedTask;
         });
 
-        dispatcher.Handle<PickSmartCleanup>(args =>
+        dispatcher.Handle<RetrySmartCleanup>(args =>
         {
-            if (!Enum.IsDefined(args.Tier))
-            {
-                throw new BridgeCommandException("bad_args", "Unknown Smart cleanup model.");
-            }
-
-            _ = RunAsync("Smart cleanup model", () => _smartPacks.Pick(args.Tier));
+            _ = RunAsync("Smart cleanup download", _service.RetrySmartCleanupDownload);
             return Task.CompletedTask;
         });
 

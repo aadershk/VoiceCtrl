@@ -9,10 +9,42 @@ namespace VoiceCtrl.Core.Transcription;
 internal sealed record ModelRequest(
     string System, IReadOnlyList<(string User, string Assistant)> Examples, string User, int MaxTokens)
 {
-    /// <summary>For a prime only: the server slot that reads these rules and keeps them on disk, so a
-    /// restarted model has them back in a fraction of a second instead of reading them again (36 s cold
-    /// on the Better model). Never set for a Dictation, whose own words must not be written to disk.</summary>
-    public int? KeepInSlot { get; init; }
+    /// <summary>The rules this prompt starts with, kept in a server slot of their own: the request runs
+    /// in that slot, whose saved copy is put back first when other rules were using it.</summary>
+    public KeptRules? Rules { get; init; }
+
+    /// <summary>For a prime only: rules read afresh are saved to disk, so a restarted model has them back
+    /// in a fraction of a second instead of reading them again (36 s cold on the Better model). Never set
+    /// for a Dictation, a rewrite or an email, whose own words must not be written to disk.</summary>
+    public bool Keep { get; init; }
+
+    /// <summary>Given the server's count of this answer's work, when it sends one: how this PC's
+    /// speed is kept current (4.1 · 17).</summary>
+    public Action<ModelTimings>? Timed { get; init; }
+}
+
+/// <summary>
+/// Rules the server keeps read in one of its two slots, and on disk as <c>{File}.bin</c>. Dictations
+/// keep the cleanup rules in slot 0 and the word-mending rules in slot 1. A rewrite and an Email
+/// request are rare next to those, so they take turns in slot 1 (4.1 · 40): putting a saved copy back
+/// takes 0.2 s where reading cold took 15 s, and the cleanup rules, which end in the app's own notes,
+/// are never pushed out.
+/// </summary>
+internal sealed record KeptRules(string File, int Slot)
+{
+    /// <summary>4.0's file names, so an update keeps the rules a PC has already read.</summary>
+    public static readonly KeptRules Cleanup = new("slot0", 0) { PerApp = true };
+
+    public static readonly KeptRules Mend = new("slot1", 1);
+
+    public static readonly KeptRules Rewrite = new("rewrite", 1);
+
+    public static readonly KeptRules Email = new("email", 1);
+
+    /// <summary>The rules end in the app's own notes, so each kind of app's are saved apart, as
+    /// <c>{File}-{key}.bin</c> (4.1 · 65): after a switch the next Dictation waited 8.4 s for Word's
+    /// notes to be read again.</summary>
+    public bool PerApp { get; init; }
 }
 
 /// <summary>The local language model behind Smart cleanup. A seam so the engine is tested without
@@ -21,6 +53,15 @@ internal interface ISmartCleanupModel : IDisposable
 {
     /// <summary>The model's reply, or null when it gave none.</summary>
     Task<string?> CompleteAsync(ModelRequest request, CancellationToken cancellationToken);
+
+    /// <summary>False while <paramref name="rules"/> have never been saved, so reading them is cold.</summary>
+    bool HasSavedRules(KeptRules rules) => true;
+
+    /// <summary>On while the speech model turns a release into words: the model waits for it
+    /// (4.1 · 68). Calls nest; each on is matched by an off.</summary>
+    void SpeechFirst(bool on)
+    {
+    }
 }
 
 /// <param name="Applied">True when the model's text replaced <paramref name="Text"/>'s input.</param>
@@ -36,15 +77,22 @@ internal sealed partial class SmartCleanupEngine
 {
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>Why a long text was pasted with the rule cleanup without asking the model: this PC
+    /// can't clean it in time (4.1 · 17).</summary>
+    public const string LighterReason = "lighter: too long for this PC";
+
     private readonly Func<ISmartCleanupModel?> _model;
     private readonly Func<int, TimeSpan> _timeoutFor;
+    private readonly Action<ModelTimings>? _timed;
 
     /// <param name="model">The model to use now, or null when none is installed or Smart cleanup is off.</param>
     /// <param name="timeoutFor">The wait for a transcript of this many words. Defaults to <see cref="DefaultTimeout"/>.</param>
-    public SmartCleanupEngine(Func<ISmartCleanupModel?> model, Func<int, TimeSpan>? timeoutFor = null)
+    /// <param name="timed">Given the server's timing of the answer, to keep this PC's speed current.</param>
+    public SmartCleanupEngine(Func<ISmartCleanupModel?> model, Func<int, TimeSpan>? timeoutFor = null, Action<ModelTimings>? timed = null)
     {
         _model = model;
         _timeoutFor = timeoutFor ?? DefaultTimeout;
+        _timed = timed;
     }
 
     /// <summary>1 s plus 0.08 s a word, at most 5 s (research 33 §4): 3.2 s for a 10 s dictation.</summary>
@@ -71,7 +119,7 @@ internal sealed partial class SmartCleanupEngine
 
         int words = ruleCleanedText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         ModelRequest request = SmartCleanupPrompt.Request(
-            context, styleNotes, dictionary, ruleCleanedText, maxTokens: (int)(ruleCleanedText.Length / 2.5 * 1.5) + 16);
+            context, styleNotes, dictionary, ruleCleanedText, maxTokens: (int)(ruleCleanedText.Length / 2.5 * 1.5) + 16) with { Timed = _timed };
 
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeoutFor(words));
@@ -93,7 +141,7 @@ internal sealed partial class SmartCleanupEngine
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        string answer = ListLeadIn.Restore(ruleCleanedText, Unwrap(reply));
+        string answer = SmartCleanupGuard.KeepSpelling(ruleCleanedText, WithoutInventedSignOff(ruleCleanedText, ListLeadIn.Restore(ruleCleanedText, Unwrap(reply))));
         GuardResult verdict = SmartCleanupGuard.Check(ruleCleanedText, answer, context.CleanupLevel, dictionary);
         return verdict.Accepted
             ? new SmartCleanupResult(answer, true, null)
@@ -104,6 +152,22 @@ internal sealed partial class SmartCleanupEngine
     {
         SimpleFileLogger.LogInfo($"Smart cleanup kept the rule-cleaned text ({reason}).");
         return new SmartCleanupResult(ruleCleanedText, false, reason);
+    }
+
+    /// <summary>The answer without a sign-off the speaker didn't end with. The 4B signs emails off by
+    /// habit ("Best regards,\nMark" under a list), and the guard would refuse the whole answer for it
+    /// (ticket 71). A sign-off the speaker said is kept; code lays it out (PasteLayout).</summary>
+    private static string WithoutInventedSignOff(string ruleCleanedText, string answer)
+    {
+        if (PasteLayout.SignOff().Match(answer) is not { Success: true, Index: > 0 } bye)
+        {
+            return answer;
+        }
+
+        List<string> signOff = SmartCleanupGuard.Words(bye.Value);
+        List<string> said = SmartCleanupGuard.Words(ruleCleanedText);
+        bool spoken = signOff.Count > 0 && said.Count >= signOff.Count && said[^signOff.Count..].SequenceEqual(signOff);
+        return spoken ? answer : answer[..bye.Index].TrimEnd();
     }
 
     /// <summary>Takes off what small models wrap their answer in: an empty thinking block, notes they

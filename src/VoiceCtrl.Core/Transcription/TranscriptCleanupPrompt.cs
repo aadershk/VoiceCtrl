@@ -37,6 +37,7 @@ internal static class TranscriptCleanupPrompt
 
     public static string System(PromptContext context, string styleNotes, IReadOnlyList<DictionaryEntry> dictionary) =>
         string.Format(Template, CleanupLevelMapper.Resolve(context.CleanupLevel)) +
+        GeminiPrompt.SymbolRule(context, 8) +
         GeminiPrompt.ContextSections(context, styleNotes, dictionary);
 
     public static string User(string transcript) => $"<transcript>\n{transcript}\n</transcript>";

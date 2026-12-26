@@ -51,13 +51,24 @@ public sealed record HotkeySettings
     public bool RewriteEnabled { get; init; } = true;
 
     /// <summary>The keys held to rewrite selected text by voice, as VK codes captured live. Null
-    /// until the user chooses: the default, Left Ctrl + Left Shift, then applies.</summary>
+    /// until the user chooses: the default, Win + Alt, then applies.</summary>
     public IReadOnlyList<int>? RewriteVks { get; init; }
 
     /// <summary>The display label of each of <see cref="RewriteVks"/>, in the same order.</summary>
     public IReadOnlyList<string>? RewriteLabels { get; init; }
 
-    public static readonly IReadOnlyList<int> DefaultRewriteVks = [Interop.NativeMethods.VK_LCONTROL, Interop.NativeMethods.VK_LSHIFT];
+    /// <summary>True for a 4.0 install that was on the old default Rewrite key (Left Ctrl + Left
+    /// Shift) when 4.1 moved it to Win + Alt, until the pill has said so once (owner, 4.1 · 43).
+    /// See <see cref="RewriteKeyMove"/>.</summary>
+    public bool TellRewriteKeyMoved { get; init; }
+
+    /// <summary>Win + Alt (owner, 4.1 · 43): beside the talk keys, the same keys as the Saved
+    /// rewrites' Win + Alt + P and A, and nothing in Windows acts on the two alone. 4.0's Left Ctrl +
+    /// Left Shift also switched the keyboard language and began many app shortcuts.</summary>
+    public static readonly IReadOnlyList<int> DefaultRewriteVks = [Interop.NativeMethods.VK_LWIN, Interop.NativeMethods.VK_LMENU];
+
+    /// <summary>4.0's default Rewrite key, still held by people who learned it.</summary>
+    public static readonly IReadOnlyList<int> OldDefaultRewriteVks = [Interop.NativeMethods.VK_LCONTROL, Interop.NativeMethods.VK_LSHIFT];
 
     /// <summary>The Trigger Key until the user chooses another or removes it: hold Left Ctrl +
     /// Left Win to talk (owner decision, 2026-10-17).</summary>
@@ -87,7 +98,7 @@ public sealed record HotkeySettings
             _ => TriggerKey is not null,
         });
 
-    /// <summary>The keys the Rewrite hold needs: the captured ones, else Left Ctrl + Left Shift;
+    /// <summary>The keys the Rewrite hold needs: the captured ones, else Win + Alt;
     /// empty once removed. The keyboard hook tracks these like <see cref="TriggerVks"/>.</summary>
     [JsonIgnore]
     public IReadOnlyList<int> RewriteKeys =>

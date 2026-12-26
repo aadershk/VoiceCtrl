@@ -14,11 +14,6 @@ namespace VoiceCtrl.Core.Dictation;
 /// </summary>
 public sealed partial class DictationController
 {
-    /// <summary>How long writing an email runs before the pill says it is taking longer than usual.
-    /// The local model took 2–8 s for most emails on the owner's PC (ticket 57), so this clears the
-    /// slow ones and still speaks up well before the writer gives up at 60 s.</summary>
-    internal static readonly TimeSpan WritingSlowThreshold = TimeSpan.FromSeconds(30);
-
     /// <summary>
     /// Nothing is selected and the app is an email app: hears the instruction, and when it asks for a
     /// new email writes and pastes it. Done: the rewrite is over (written, failed, cancelled or no
@@ -97,40 +92,34 @@ public sealed partial class DictationController
         _active = null;
         if (email is null)
         {
-            ShowNotice(OverlayNotice.EmailNotWritten);
+            // Owner (4.1 · 40): nothing goes into the email, but the words said are kept, so Paste
+            // Again and the Dictations screen give them back instead of the user saying it all again.
+            _collaborators.LastTranscription.Set(heard);
+            _collaborators.History.Add(heard, dictation.AppName, spoken: dictation.AudioLength);
+            ShowNotice(OverlayNotice.EmailNotWritten, ReadPasteAgainKey());
             return (true, null);
         }
 
         // Kept before the paste, like a Dictation, so Paste Again and the Dictations screen can recover
         // it; the words said are its Original.
         _collaborators.LastTranscription.Set(email);
-        _collaborators.History.Add(email, dictation.AppName, original: heard);
+        _collaborators.History.Add(email, dictation.AppName, original: heard, dictation.AudioLength);
 
-        InjectionResult result = await _collaborators.Injector.InjectAsync(email).ConfigureAwait(true);
-        if (result == InjectionResult.Injected)
-        {
-            _collaborators.SoundCues.Play(SoundCue.Done);
-            ShowForAWhile(new OverlayView { Phase = OverlayPhase.Pasted }, PastedDuration);
-        }
-        else
-        {
-            ShowPasteNotice(result);
-        }
+        // Written at the caret, never over the last Dictation selected at the press (4.1 · 84).
+        await ReleaseRewriteSourceAsync(dictation).ConfigureAwait(true);
 
+        // Like a Dictation (ticket 08): with Paste where I started on, it may wait for its start box.
+        await DeliverAsync(dictation, email, pressEnter: false).ConfigureAwait(true);
         return (true, null);
     }
 
-    /// <summary>The pill says it is writing, on a clock of its own for "Taking longer than usual":
-    /// the wait so far was hearing the instruction.</summary>
+    /// <summary>The pill says it is writing: the wait so far was hearing the instruction.</summary>
     private void BeginWriting(ActiveDictation dictation)
     {
         dictation.IsWriting = true;
-        dictation.IsSlow = false;
-        dictation.SlowTimer?.Dispose();
-        dictation.SlowTimer = _collaborators.Timer.Schedule(WritingSlowThreshold, () => OnTranscribingSlow(dictation));
 
         // A "Still transcribing" notice up now returns to the writing pill by itself.
-        if (View.Phase == OverlayPhase.Transcribing || View is { Phase: OverlayPhase.Notice, Notice: OverlayNotice.TakingLonger })
+        if (View.Phase == OverlayPhase.Transcribing)
         {
             SetView(TranscribingViewFor(dictation));
         }
@@ -162,8 +151,8 @@ public sealed partial class DictationController
         _collaborators.Rewriter!.PrewarmAsync(),
         _collaborators.EmailWriter?.PrewarmAsync() ?? Task.CompletedTask);
 
-    /// <summary>The Transcribing pill for <paramref name="dictation"/>: a rewrite's, an email being
-    /// written, or a Dictation's.</summary>
+    /// <summary>The Transcribing pill for <paramref name="dictation"/>: a rewrite's (named, for a
+    /// Saved rewrite), an email being written, or a Dictation's.</summary>
     private static OverlayView TranscribingViewFor(ActiveDictation dictation) =>
-        TranscribingView with { Rewrite = dictation.IsRewrite, Writing = dictation.IsWriting };
+        TranscribingView with { Rewrite = dictation.IsRewrite, Writing = dictation.IsWriting, RewriteName = dictation.SavedRewrite?.Name };
 }

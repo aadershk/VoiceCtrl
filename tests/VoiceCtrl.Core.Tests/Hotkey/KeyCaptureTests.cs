@@ -443,7 +443,7 @@ public class KeyCaptureTests
     [Fact]
     public void TriggerKey_TheSameKeysAsTheRewriteKey_AreRefused()
     {
-        KeyCaptureStep step = Press(new KeyCapture(KeyCaptureTarget.TriggerKey, Defaults), NativeMethods.VK_LSHIFT, NativeMethods.VK_LCONTROL);
+        KeyCaptureStep step = Press(new KeyCapture(KeyCaptureTarget.TriggerKey, Defaults), NativeMethods.VK_LMENU, NativeMethods.VK_LWIN);
 
         Assert.Equal(KeyCapture.IsRewriteKeyHint, step.Hint);
     }

@@ -51,7 +51,7 @@ public static partial class ChatCompletions
 
         if (maxTokens is { } max)
         {
-            body["max_tokens"] = max;
+            body[endpoint.CapsCompletionTokens ? "max_completion_tokens" : "max_tokens"] = max;
         }
 
         // The chat template's own switch. A "/no_think" system line works too, but made super-vl

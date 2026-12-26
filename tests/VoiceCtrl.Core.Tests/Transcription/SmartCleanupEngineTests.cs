@@ -42,6 +42,25 @@ public class SmartCleanupEngineTests
         Assert.Equal("Send it to Sarah by Friday.", result.Text);
     }
 
+    // Ticket 71: the 4B signs emails off by habit, which used to cost the whole cleanup.
+    [Fact]
+    public async Task ASignOffTheSpeakerDidNotSay_IsTakenOffAndTheAnswerKept()
+    {
+        SmartCleanupResult result = await Clean(Replying("Send it to Sarah by Friday.\n\nBest regards,  \nMark"));
+
+        Assert.True(result.Applied);
+        Assert.Equal("Send it to Sarah by Friday.", result.Text);
+    }
+
+    [Fact]
+    public async Task ASignOffTheSpeakerSaid_Stays()
+    {
+        SmartCleanupResult result = await Clean(Replying("Send it to Sarah by Friday.\n\nThanks,\nAlex"), Retraction + " Thanks, Alex.");
+
+        Assert.True(result.Applied);
+        Assert.Equal("Send it to Sarah by Friday.\n\nThanks,\nAlex", result.Text);
+    }
+
     [Fact]
     public async Task TheModelIsSentThePromptAndTheTaggedTranscript()
     {
@@ -68,7 +87,8 @@ public class SmartCleanupEngineTests
     public async Task WhenTheGateSaysNo_TheModelIsNotCalled()
     {
         FakeModel model = Replying("never used");
-        SmartCleanupResult result = await Clean(model, "We need to ship the report on Friday afternoon.");
+        // Light: a fluent sentence has nothing for the model (Clean always asks it since 4.1 · 86).
+        SmartCleanupResult result = await Clean(model, "We need to ship the report on Friday afternoon.", Standard with { CleanupLevel = CleanupLevels.Light });
 
         Assert.Equal(0, model.Calls);
         Assert.False(result.Applied);

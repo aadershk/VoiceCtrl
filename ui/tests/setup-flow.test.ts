@@ -1,29 +1,36 @@
 import { describe, expect, it } from "vitest";
 import type { ModelDownloadStatus, SetupSnapshot } from "../src/bridge/contracts.g";
-import { initialState, keyPrimary, railIndex, setupReducer, skipNote } from "../src/setup/flow";
+import { canTry, countVoice, HEARD_READINGS, initialState, keyPrimary, levelWait, offlineBytes, railIndex, setupReducer, skipNote } from "../src/setup/flow";
 import type { SetupAction, SetupState } from "../src/setup/flow";
 import { downloadLine, downloadPercent, timeLeft } from "../src/setup/format";
 
 const MiB = 1024 * 1024;
 const idle: ModelDownloadStatus = { state: "idle", bytes: 0, totalBytes: 700 * MiB, bytesPerSecond: 0 };
-const snapshot: SetupSnapshot = { hotkey: "Ctrl", startWithWindows: true, model: idle };
+const snapshot: SetupSnapshot = {
+  hotkey: "Ctrl",
+  startWithWindows: true,
+  model: idle,
+  cleanupBytes: 2_516_680_038,
+  cleanedSeconds: 4,
+  suggestOnline: false,
+};
 
 const run = (actions: SetupAction[], from: SetupState = initialState(snapshot)) => actions.reduce(setupReducer, from);
 
 describe("Setup flow", () => {
-  it("starts on step 1 with Online picked and Start with Windows on", () => {
+  it("starts on step 1 with Offline picked, Clean as the level, and Start with Windows on (4.1 · 43)", () => {
     const state = initialState(snapshot);
-    expect(state).toMatchObject({ step: "mode", listening: "online", startWithWindows: true });
+    expect(state).toMatchObject({ step: "mode", listening: "offline", level: "standard", startWithWindows: true });
     expect(railIndex(state.step)).toBe(1);
   });
 
   it("goes to the key for Online and to the model for Offline", () => {
-    expect(run([{ type: "continueFromMode" }]).step).toBe("key");
+    expect(run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }]).step).toBe("key");
     expect(run([{ type: "pick", listening: "offline" }, { type: "continueFromMode" }]).step).toBe("model");
   });
 
   it("keeps Continue off while the key is empty, checking, or has just worked", () => {
-    const key = run([{ type: "continueFromMode" }]);
+    const key = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }]);
     expect(keyPrimary(key)).toEqual({ label: "Continue", disabled: true });
 
     const typed = run([{ type: "editKey", key: "AIza123" }], key);
@@ -33,17 +40,17 @@ describe("Setup flow", () => {
   });
 
   it("offers Use it anyway when the key didn't work or couldn't be checked, and editing clears it", () => {
-    const typed = run([{ type: "continueFromMode" }, { type: "editKey", key: "AIzabad" }, { type: "checkingKey" }]);
+    const typed = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }, { type: "editKey", key: "AIzabad" }, { type: "checkingKey" }]);
     for (const check of ["didNotWork", "notChecked"] as const) {
       const checked = run([{ type: "keyChecked", key: "AIzabad", check }], typed);
       expect(keyPrimary(checked)).toEqual({ label: "Use it anyway", disabled: false });
-      expect(run([{ type: "useKey" }], checked)).toMatchObject({ step: "ready", usedKey: "AIzabad", skipped: null });
+      expect(run([{ type: "useKey" }], checked)).toMatchObject({ step: "try", usedKey: "AIzabad", skipped: null });
       expect(run([{ type: "editKey", key: "AIzabad2" }], checked).keyState).toBe("idle");
     }
   });
 
   it("ignores a key check that comes back after the key changed or the user went Back", () => {
-    const checking = run([{ type: "continueFromMode" }, { type: "editKey", key: "one" }, { type: "checkingKey" }]);
+    const checking = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }, { type: "editKey", key: "one" }, { type: "checkingKey" }]);
     const edited = run([{ type: "editKey", key: "two" }, { type: "keyChecked", key: "one", check: "works" }], checking);
     expect(edited.keyState).toBe("idle");
 
@@ -52,14 +59,18 @@ describe("Setup flow", () => {
   });
 
   it("does not move on by itself unless the key worked", () => {
-    const typed = run([{ type: "continueFromMode" }, { type: "editKey", key: "AIza" }]);
+    const typed = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }, { type: "editKey", key: "AIza" }]);
     expect(run([{ type: "useKey" }], typed).step).toBe("key");
   });
 
-  it("skipping the key reaches the last step with the key note and no key", () => {
-    const state = run([{ type: "continueFromMode" }, { type: "editKey", key: "AIza" }, { type: "skip" }]);
-    expect(state).toMatchObject({ step: "ready", skipped: "key", usedKey: null });
+  it("skipping the key reaches Try it out with no try, and the last step with the key note", () => {
+    const state = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }, { type: "editKey", key: "AIza" }, { type: "skip" }]);
+    expect(state).toMatchObject({ step: "try", skipped: "key", usedKey: null });
+    expect(canTry(state)).toBe(false);
     expect(skipNote(state)).toMatch(/^No key yet/);
+
+    // The mic test still runs; once it hears you, Continue goes straight to the last step.
+    expect(run([{ type: "heard" }, { type: "continueFromTry" }], state).step).toBe("ready");
   });
 
   it("skipping the model notes it, unless the model was already done", () => {
@@ -75,11 +86,13 @@ describe("Setup flow", () => {
     expect(run([{ type: "continueFromModel" }], model).step).toBe("model");
 
     const done = run([{ type: "model", status: { ...idle, state: "done", bytes: idle.totalBytes } }, { type: "continueFromModel" }], model);
-    expect(done).toMatchObject({ step: "ready", skipped: null });
+    expect(done).toMatchObject({ step: "try", skipped: null });
+    expect(canTry(done)).toBe(true);
   });
 
-  it("Back from the last step returns to the step 2 that was chosen, and a worked key is checked again", () => {
+  it("Back from Try it out returns to the step 2 that was chosen, and a worked key is checked again", () => {
     const ready = run([
+      { type: "pick", listening: "online" },
       { type: "continueFromMode" },
       { type: "editKey", key: "AIza-good-key-000000" },
       { type: "checkingKey" },
@@ -92,8 +105,38 @@ describe("Setup flow", () => {
     expect(run([{ type: "back" }], offlineReady).step).toBe("model");
   });
 
+  it("Back from the last step returns to Try it out", () => {
+    const offlineReady = run([{ type: "pick", listening: "offline" }, { type: "continueFromMode" }, { type: "skip" }, { type: "skip" }]);
+    expect(offlineReady.step).toBe("ready");
+    expect(railIndex(offlineReady.step)).toBe(4);
+    expect(run([{ type: "back" }], offlineReady).step).toBe("try");
+  });
+
+  it("Offline's download follows How polished: As said leaves out the Smart cleanup model (4.1 · 43)", () => {
+    const model = run([{ type: "continueFromMode" }]);
+    expect(model.step).toBe("model");
+    expect(offlineBytes(model)).toBe(idle.totalBytes + snapshot.cleanupBytes);
+
+    const asSaid = run([{ type: "level", level: "verbatim" }], model);
+    expect(asSaid.level).toBe("verbatim");
+    expect(offlineBytes(asSaid)).toBe(idle.totalBytes);
+    // Step 1 always says the whole size, whatever level comes later.
+    expect(offlineBytes(asSaid, "standard")).toBe(idle.totalBytes + snapshot.cleanupBytes);
+  });
+
+  it("changes the level only on the Offline step", () => {
+    expect(run([{ type: "level", level: "aggressive" }]).level).toBe("standard");
+  });
+
+  it("says each level's wait on this PC as an estimate", () => {
+    expect(levelWait("verbatim", 4)).toBe("About 1 s");
+    expect(levelWait("light", 4)).toBe("About 1 s, or about 4 s when it tidies");
+    expect(levelWait("standard", 3)).toBe("About 1 s, or about 3 s when it tidies");
+    expect(levelWait("aggressive", 4)).toBe("About 4 s every time");
+  });
+
   it("can't change the choice once past step 1", () => {
-    const key = run([{ type: "continueFromMode" }, { type: "pick", listening: "offline" }]);
+    const key = run([{ type: "pick", listening: "online" }, { type: "continueFromMode" }, { type: "pick", listening: "offline" }]);
     expect(key.listening).toBe("online");
   });
 });
@@ -134,5 +177,56 @@ describe("Setup flow, Smart cleanup answer", () => {
   it("defaults to downloading the model and follows the switch", () => {
     expect(initialState(snapshot).smartCleanup).toBe(true);
     expect(run([{ type: "smartCleanup", on: false }]).smartCleanup).toBe(false);
+  });
+});
+
+describe("Setup flow, Try it out (4.1 · 25)", () => {
+  const done = { ...idle, state: "done" as const, bytes: idle.totalBytes };
+  const atTry = run([{ type: "pick", listening: "offline" }, { type: "continueFromMode" }, { type: "model", status: done }, { type: "continueFromModel" }]);
+
+  it("opens on the mic test, step 3, with Continue off until it hears you", () => {
+    expect(atTry).toMatchObject({ step: "try", tryPhase: "mic", heard: false, silent: false, tried: null });
+    expect(railIndex(atTry.step)).toBe(3);
+    expect(run([{ type: "continueFromTry" }], atTry)).toEqual(atTry);
+  });
+
+  it("goes from the mic test to the try, then to the last step", () => {
+    const trying = run([{ type: "heard" }, { type: "continueFromTry" }], atTry);
+    expect(trying).toMatchObject({ step: "try", tryPhase: "try" });
+    const tried = run([{ type: "tried", text: "Can we move it?" }], trying);
+    expect(tried.tried).toBe("Can we move it?");
+    expect(run([{ type: "continueFromTry" }], tried).step).toBe("ready");
+  });
+
+  it("offers the mic list after the silence, and hearing you takes it away", () => {
+    const silent = run([{ type: "micSilent" }], atTry);
+    expect(silent.silent).toBe(true);
+    expect(run([{ type: "heard" }], silent)).toMatchObject({ heard: true, silent: false });
+    // Silence after it already heard you changes nothing.
+    expect(run([{ type: "heard" }, { type: "micSilent" }], atTry).silent).toBe(false);
+  });
+
+  it("takes a Dictation made during the mic test as the try, and as proof of the mic", () => {
+    expect(run([{ type: "tried", text: "Hello." }], atTry)).toMatchObject({ tryPhase: "try", heard: true, tried: "Hello." });
+  });
+
+  it("Skip goes to the last step from either part", () => {
+    expect(run([{ type: "skip" }], atTry).step).toBe("ready");
+    expect(run([{ type: "heard" }, { type: "continueFromTry" }, { type: "skip" }], atTry).step).toBe("ready");
+  });
+
+  it("starts the try over after Back, but remembers the mic", () => {
+    const back = run([{ type: "tried", text: "Hello." }, { type: "back" }], atTry);
+    expect(back).toMatchObject({ step: "model", tryPhase: "mic", tried: null, heard: true });
+  });
+
+  it("hears you after enough loud readings, quiet ones in between or not", () => {
+    const levels = [0.5, 0.05, 0.4, 0.6, 0.1, 0.35, 0.3, 0.02, 0.45];
+    const counts = levels.reduce<number[]>((all, level) => [...all, countVoice(all.at(-1) ?? 0, level)], []);
+    expect(counts.at(-1)).toBe(HEARD_READINGS + 0);
+    expect(counts.findIndex((n) => n >= HEARD_READINGS)).toBe(8);
+    // A quiet room never gets there; soft speech does.
+    expect(Array.from({ length: 200 }, () => 0.15).reduce(countVoice, 0)).toBe(0);
+    expect(Array.from({ length: HEARD_READINGS }, () => 0.22).reduce(countVoice, 0)).toBe(HEARD_READINGS);
   });
 });

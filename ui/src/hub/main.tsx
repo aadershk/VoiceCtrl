@@ -40,10 +40,22 @@ function mockSnapshot(): Partial<AppSnapshot> {
       // ?talk=1: the shipped default, Trigger Key on. Without it, the Trigger Key is removed.
       talkKeys: query.get("talk") === "1" ? ["Left Ctrl", "Left Win"] : null,
       provider: query.get("provider") ?? "Gemini",
+      // ?status=onlineUsedUp&used=daily: a used-up daily limit; otherwise credit (4.1 · 83).
+      usedUp: kind === "onlineUsedUp"
+        ? { reason: query.get("used") === "daily" ? "dailyLimit" : "credit", until: "2026-12-17T08:00:00+00:00" }
+        : null,
     },
     updatedTo: query.get("updated"),
+    // ?updateNote=moved: the line a PC moved off Better gets (4.1 · 79); =clean: the line a PC moved
+    // off Polished gets (4.1 · 82).
+    updateNote: UPDATE_NOTES[query.get("updateNote") ?? ""] ?? null,
   };
 }
+
+const UPDATE_NOTES: Record<string, string> = {
+  moved: "Smart cleanup moves to Standard: lighter and faster.",
+  clean: "We moved you to Clean so dictation stays fast on this PC.",
+};
 
 function mockHost() {
   const host = createMockHost(mockSnapshot());

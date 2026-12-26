@@ -8,7 +8,7 @@ namespace VoiceCtrl.Core.EmailRequests;
 /// email is meant to have words the request did not say ("Thank you for your time. I really
 /// appreciate it."), so unlike Smart cleanup's guard this does not check words one by one; it checks
 /// the kinds of words that would make the email say something untrue. A refused body is never pasted:
-/// the request is typed as it was said instead.
+/// the words said are kept for Paste Again instead (4.1 · 40).
 /// </summary>
 internal static partial class EmailGuard
 {
@@ -46,6 +46,18 @@ internal static partial class EmailGuard
         if (Number().Matches(body).Any(match => !saidNumbers.Contains(match.Value)))
         {
             return "number";
+        }
+
+        // A time made exact: "around 11" written as "11 a.m.", "at 7" as "7pm".
+        if (ClockTime().IsMatch(body) && !ClockTime().IsMatch(said))
+        {
+            return "time";
+        }
+
+        // A hedge dropped: "about 200 euros" written as "200 euros". Another hedge word keeps the meaning.
+        if (HedgedAmount().IsMatch(said) && !HedgeWord().IsMatch(body))
+        {
+            return "hedge";
         }
 
         HashSet<string> saidWords = new(Word().Matches(said).Select(match => Plain(match.Value)), StringComparer.OrdinalIgnoreCase);
@@ -102,6 +114,22 @@ internal static partial class EmailGuard
 
     [GeneratedRegex(@"https?://|www\.|\b[\w.+-]+@[\w-]+\.[\w.]+|\.(?:com|org|net|io|co)\b", RegexOptions.IgnoreCase)]
     private static partial Regex LinkOrAddress();
+
+    /// <summary>A clock time with its half of the day: "11 a.m.", "3pm", "7 PM", "9 o'clock".</summary>
+    [GeneratedRegex(@"\d\s?[ap]\.?m\b|\bo'?clock\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ClockTime();
+
+    /// <summary>A number or a time said as a guess: "around 11", "about two weeks", "roughly an hour",
+    /// "5 or so", "10ish". "about" before anything else ("an email about the trip") is not one.</summary>
+    [GeneratedRegex(
+        @"\b(?:around|about|approximately|roughly|circa)\s+(?:\d|half\b|an?\s+(?:hour|day|week|month|year|few|couple)\b|" +
+        @"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|a\s+hundred)\b)|" +
+        @"\d\s*(?:or\s+so|-?ish)\b",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex HedgedAmount();
+
+    [GeneratedRegex(@"\b(?:around|about|approximately|roughly|circa|or\s+so|ish|nearly|almost|some)\b|\d-?ish\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HedgeWord();
 
     /// <summary>Days, months and the words that place a thing in time ("tomorrow", "next week").</summary>
     [GeneratedRegex(

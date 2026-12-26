@@ -1,6 +1,7 @@
 using Velopack;
 using VoiceCtrl.Core.Config;
 using VoiceCtrl.Core.Logging;
+using VoiceCtrl.Core.Transcription;
 using VoiceCtrl.Core.Updates;
 using VoiceCtrl.Web;
 using static VoiceCtrl.Updates.UpdateFeed;
@@ -33,7 +34,16 @@ internal static class UpdateStartup
         FailedUpdate? failed = marker.Begin(current, settings.Current.App.LastRunVersion);
 
         DateTimeOffset now = DateTimeOffset.Now;
-        settings.Update(s => s with { App = UpdateCard.AtStart(s.App, current, now) });
+        settings.Update(s =>
+        {
+            // An update was just installed: How polished is fitted to this PC again (4.1 · 82).
+            bool updated = s.App.LastRunVersion is { } last && AppVersion.Compare(current, last) > 0;
+            return s with
+            {
+                App = UpdateCard.AtStart(s.App, current, now),
+                Transcription = updated ? PolishFit.AfterUpdate(s.Transcription) : s.Transcription,
+            };
+        });
 
         if (failed is not null)
         {

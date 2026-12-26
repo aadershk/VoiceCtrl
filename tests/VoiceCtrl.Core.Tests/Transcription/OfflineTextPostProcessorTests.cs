@@ -74,8 +74,8 @@ public class OfflineTextPostProcessorTests
     // Ticket 55: the recogniser sets a filler off with commas, so the comma left behind can split a
     // phrase no comma belongs in ("Can you, do three things").
     [Theory]
-    [InlineData("Can you, um, do three things for me.", "Can you do three things for me.")]
-    [InlineData("Could we, uh, move the call.", "Could we move the call.")]
+    [InlineData("Can you, um, do three things for me.", "Can you do three things for me?")]
+    [InlineData("Could we, uh, move the call.", "Could we move the call?")]
     [InlineData("I sent it to the, um, client.", "I sent it to the client.")]
     [InlineData("We should, uh, ship it.", "We should ship it.")]
     [InlineData("Hi Sarah, um, thanks for the deck.", "Hi Sarah, thanks for the deck.")]
@@ -146,17 +146,17 @@ public class OfflineTextPostProcessorTests
     }
 
     [Fact]
-    public void SpokenPunctuation_IsOffUnlessAskedFor()
+    public void SpokenPunctuation_IsLeftForTheSymbolRules()
     {
         string result = OfflineTextPostProcessor.Clean("the comma is missing here");
         Assert.Equal("The comma is missing here.", result);
     }
 
     [Fact]
-    public void SpokenPunctuation_AttachesToThePrecedingWordWhenEnabled()
+    public void SpokenPunctuation_AttachesToThePrecedingWordAfterTheSymbolRules()
     {
-        string result = OfflineTextPostProcessor.Clean(
-            "wait comma we should ship period", applySpokenPunctuation: true);
+        string result = SpokenSymbolRules.Apply(OfflineTextPostProcessor.Clean(
+            "wait comma we should ship period"));
         Assert.Equal("Wait, we should ship.", result);
     }
 
@@ -166,7 +166,7 @@ public class OfflineTextPostProcessorTests
     [InlineData("stop full stop", "Stop.")]
     public void SpokenPunctuation_CoversTheMultiWordForms(string spoken, string expected)
     {
-        Assert.Equal(expected, OfflineTextPostProcessor.Clean(spoken, applySpokenPunctuation: true));
+        Assert.Equal(expected, SpokenSymbolRules.Apply(OfflineTextPostProcessor.Clean(spoken)));
     }
 
     [Fact]
@@ -212,5 +212,53 @@ public class OfflineTextPostProcessorTests
     public void OnlyFillers_ReturnsEmptyRatherThanStrayPunctuation()
     {
         Assert.Equal(string.Empty, OfflineTextPostProcessor.Clean("um, uh, erm"));
+    }
+
+    // ---- A clear question gets its question mark (4.1 · 40, owner)
+
+    [Theory]
+    [InlineData("Can we move tomorrow's meeting to 3 o'clock.", "Can we move tomorrow's meeting to 3 o'clock?")]
+    [InlineData("do you have a minute", "Do you have a minute?")]
+    [InlineData("Is the build green.", "Is the build green?")]
+    [InlineData("Don't you think it's late.", "Don't you think it's late?")]
+    [InlineData("What time is it.", "What time is it?")]
+    [InlineData("How do I reset it.", "How do I reset it?")]
+    [InlineData("How about Friday.", "How about Friday?")]
+    [InlineData("Which one do you want.", "Which one do you want?")]
+    [InlineData("Where is the report.", "Where is the report?")]
+    [InlineData("Hey Sam, could you send it over.", "Hey Sam, could you send it over?")]
+    [InlineData("Thanks for the notes. Can you send the slides. I'll check them.", "Thanks for the notes. Can you send the slides? I'll check them.")]
+    // 4.1 · 63: a question runs on through "Mr." and "p.m.", which keeps its own full stop.
+    [InlineData("Could you call Mr. New Year's Thursday at 2:30 p.m.", "Could you call Mr. New Year's Thursday at 2:30 p.m.?")]
+    [InlineData("Can we meet at 3 p.m.", "Can we meet at 3 p.m.?")]
+    [InlineData("Can we meet at 9 a.m. tomorrow.", "Can we meet at 9 a.m. tomorrow?")]
+    [InlineData("Can we meet at 3 p.m. Thanks.", "Can we meet at 3 p.m.? Thanks.")]
+    [InlineData("Could you ask Dr. Patel to send the results.", "Could you ask Dr. Patel to send the results?")]
+    [InlineData("Is the version 2.5.", "Is the version 2.5?")]
+    public void ASentenceThatOpensLikeAQuestion_EndsInAQuestionMark(string heard, string expected)
+    {
+        Assert.Equal(expected, OfflineTextPostProcessor.Clean(heard));
+    }
+
+    [Theory]
+    [InlineData("What a day.")]
+    [InlineData("How nice.")]
+    [InlineData("Do the dishes.")]
+    [InlineData("Don't forget the milk.")]
+    [InlineData("Have the report ready by Friday.")]
+    [InlineData("What I mean is that it works.")]
+    [InlineData("What is important is the budget.")]
+    [InlineData("Will do.")]
+    [InlineData("When you get a chance, send it.")]
+    [InlineData("Is it ready!")]
+    [InlineData("Should you have any questions, please let me know.")]
+    [InlineData("When you have a minute, give me a call.")]
+    [InlineData("When we have the numbers, I'll send them over.")]
+    [InlineData("When it is your turn, speak.")]
+    [InlineData("Where there is a will, there is a way.")]
+    [InlineData("How I did it is a secret.")]
+    public void ASentenceThatOnlyLooksLikeAQuestion_KeepsItsPunctuation(string heard)
+    {
+        Assert.Equal(heard, OfflineTextPostProcessor.Clean(heard));
     }
 }

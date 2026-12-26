@@ -16,6 +16,11 @@ namespace VoiceCtrl.Core.Transcription;
 /// 81.4% to 86.4% of names right with the corrector on top, WER 9.8% to 9.5%, 0 empty outputs in 600
 /// decodes. Score 1.5 is the middle of a plateau (1.0 and 2.0 are within 3 points); 3.0 hurts WER.
 /// Parakeet v3 (84.3%) and Whisper did not clear the bar and stay greedy.
+/// <para>
+/// 4.1's English model, Parakeet Unified, is not biased either: on the 20-26 s pieces of a long
+/// Dictation, beam search with hotwords dropped whole sentences, which the guard below can't see, and
+/// was 1.9x slower on 4 cores (4.1 · 34). Only 4.0's v2, where an install still runs it, keeps them.
+/// </para>
 /// </remarks>
 internal sealed record HotwordBias(string HotwordsFile, string BpeVocabFile)
 {
@@ -24,10 +29,11 @@ internal sealed record HotwordBias(string HotwordsFile, string BpeVocabFile)
     /// <summary>Beam search cost grows with the list; a Dictionary beyond this is a Dictionary nobody speaks all of.</summary>
     private const int MaxTerms = 200;
 
-    /// <summary>The words to bias toward for <paramref name="model"/>: empty (no bias) for any model but the English one.</summary>
+    /// <summary>The words to bias toward for <paramref name="model"/>: empty (no bias) for any model
+    /// but 4.0's English one.</summary>
     public static IReadOnlyList<string> TermsFor(OfflineModel model, IReadOnlyList<DictionaryEntry> dictionary)
     {
-        if (model.Repo != OfflineModels.English.Repo)
+        if (model.Repo != OfflineModels.LegacyEnglish.Repo)
         {
             return [];
         }

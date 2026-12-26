@@ -33,7 +33,32 @@ public sealed class PersonalizationStore
             profilesPath, AppProfileTable.Parse, AppProfileTable.Empty);
     }
 
+    private IReadOnlyList<DictionaryEntry> _screenNames = [];
+
     public IReadOnlyList<DictionaryEntry> Dictionary => _dictionary?.Value ?? Array.Empty<DictionaryEntry>();
+
+    /// <summary>What a Dictation spells with: the Dictionary, then the Dictation's Names from screen
+    /// that it doesn't already hold (the user's own spelling wins).</summary>
+    public IReadOnlyList<DictionaryEntry> DictationWords
+    {
+        get
+        {
+            IReadOnlyList<DictionaryEntry> dictionary = Dictionary;
+            IReadOnlyList<DictionaryEntry> names = Volatile.Read(ref _screenNames);
+            if (names.Count == 0)
+            {
+                return dictionary;
+            }
+
+            var known = new HashSet<string>(dictionary.Select(entry => entry.Word), StringComparer.OrdinalIgnoreCase);
+            return [.. dictionary, .. names.Where(name => !known.Contains(name.Word))];
+        }
+    }
+
+    /// <summary>Names from screen for the Dictation in progress (4.1 · 21): held only in memory until
+    /// the next Dictation replaces them, never written to the Dictionary (owner).</summary>
+    public void UseScreenNames(IReadOnlyList<string> names) =>
+        Volatile.Write(ref _screenNames, [.. names.Select(name => new DictionaryEntry(name, []))]);
 
     public SnippetTable Snippets => _snippets?.Value ?? SnippetTable.Empty;
 

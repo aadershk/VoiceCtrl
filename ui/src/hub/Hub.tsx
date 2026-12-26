@@ -11,7 +11,6 @@ import { isScreenId } from "./screens";
 import type { ScreenId } from "./screens";
 import { DictationsScreen } from "./screens/DictationsScreen";
 import { DictionaryScreen } from "./screens/DictionaryScreen";
-import { ProfilesScreen } from "./screens/ProfilesScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SnippetsScreen } from "./screens/SnippetsScreen";
 import { StyleScreen } from "./screens/StyleScreen";
@@ -20,6 +19,8 @@ import { useAppState } from "./useAppState";
 
 /** How long a landed Settings row flashes (DESIGN §8). */
 export const LANDING_FLASH_MS = 1600;
+
+export const SAVE_FAILED_TOAST = "Couldn't save that change. It lasts until VoiceCtrl closes.";
 
 // Both keep their content after closing (`open: false`), so it stays readable while it animates out.
 interface ToastState extends ToastOptions {
@@ -37,8 +38,7 @@ function defaultScreen(screen: ScreenId) {
   if (screen === "dictations") return <DictationsScreen />;
   if (screen === "dictionary") return <DictionaryScreen />;
   if (screen === "snippets") return <SnippetsScreen />;
-  if (screen === "style") return <StyleScreen />;
-  return <ProfilesScreen />;
+  return <StyleScreen />;
 }
 
 export interface HubProps {
@@ -76,6 +76,16 @@ export function Hub({ bridge, snapshot, renderScreen = defaultScreen, start = nu
         if (isScreenId(screen)) go(screen, row ?? undefined);
       }),
     [bridge, go],
+  );
+
+  // settings.json couldn't be written (disk full, file locked, no permission). The change still
+  // applies; it just won't be there next time.
+  useEffect(
+    () =>
+      bridge.on("settings.saveFailed", () =>
+        setToast({ message: SAVE_FAILED_TOAST, error: true, open: true }),
+      ),
+    [bridge],
   );
 
   // Landing again on the row that is still flashing replays the flash: the class comes off for
@@ -137,6 +147,7 @@ export function Hub({ bridge, snapshot, renderScreen = defaultScreen, start = nu
           onToggleTheme={() => void bridge.call("app.setTheme", { theme: app.theme === "light" ? "dark" : "light" })}
           onResume={() => void bridge.call("app.setPaused", { paused: false })}
           updatedTo={updatedTo}
+          updateNote={snapshot.updateNote}
           onDismissUpdate={() => {
             setUpdatedTo(null);
             void bridge.call("app.dismissUpdateCard", {});
@@ -165,6 +176,7 @@ export function Hub({ bridge, snapshot, renderScreen = defaultScreen, start = nu
           open={dialog?.open ?? false}
           title={dialog?.title ?? ""}
           confirmLabel={dialog?.confirmLabel ?? ""}
+          danger={dialog?.danger ?? true}
           onConfirm={() => closeDialog(true)}
           onCancel={() => closeDialog(false)}
         >

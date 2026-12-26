@@ -2,7 +2,7 @@
  * The Dictations screen's words and groupings (research 10 "Dictations"). Times come from the host
  * as Unix milliseconds; everything here is local time, formatted in the user's locale.
  */
-import type { DictationItem, FailedDictationItem, FailureReason, KeepDictations } from "../../bridge/contracts.g";
+import type { DictationItem, DictationStats, FailedDictationItem, FailureReason, KeepDictations } from "../../bridge/contracts.g";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -54,10 +54,11 @@ export function ago(ms: number, now: number, locale?: string): string {
   return `${dayLabel(ms, now, locale).toLowerCase()} at ${clock(ms, locale)}`;
 }
 
-/** The Latest hero's line after "Latest": "into Outlook · 2 min ago". */
+/** The Latest hero's line after "Latest": "into Outlook · 2 min ago", led by a Saved rewrite's
+ *  name when one made it ("Polish · into Outlook · just now", 4.1 · 19). */
 export function latestContext(item: DictationItem, now: number, locale?: string): string {
   const when = ago(item.atMs, now, locale);
-  return item.app ? `into ${item.app} · ${when}` : when;
+  return [item.rewriteName, item.app ? `into ${item.app}` : null, when].filter(Boolean).join(" · ");
 }
 
 /** A row's meta line: "09:12 · Notion". */
@@ -102,4 +103,42 @@ const SUBTITLE: Record<KeepDictations, string> = {
 
 export function subtitleFor(keep: KeepDictations): string {
   return SUBTITLE[keep];
+}
+
+/** The typing speed time saved and "Nx typing" compare against: an average typist (4.1 · 24). */
+export const TYPING_WPM = 40;
+
+export interface StatsText {
+  words: string;
+  saved: string;
+  wpm: string;
+  /** "3.7x typing", or null when the speaking speed isn't faster. */
+  timesTyping: string | null;
+  /** "2 December", when counting started. */
+  since: string;
+}
+
+/** "3 h 48 min", "42 min", "under 1 min"; whole hours from 10 h on. */
+export function duration(minutes: number): string {
+  if (minutes < 1) return "under 1 min";
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 10) return `${Math.round(minutes / 60)} h`;
+  const rest = Math.round(minutes - hours * 60);
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+/** The stats strip's numbers: time saved is typing the words at TYPING_WPM minus the time spent
+ * talking, never below zero. */
+export function statsText(stats: DictationStats, locale?: string): StatsText {
+  const spokenMinutes = stats.spokenSeconds / 60;
+  const wpm = spokenMinutes > 0 ? stats.words / spokenMinutes : 0;
+  const times = wpm / TYPING_WPM;
+  return {
+    words: stats.words.toLocaleString(locale),
+    saved: duration(Math.max(0, stats.words / TYPING_WPM - spokenMinutes)),
+    wpm: String(Math.round(wpm)),
+    timesTyping: times >= 1.1 ? `${times.toFixed(1)}x typing` : null,
+    since: new Date(stats.sinceMs).toLocaleDateString(locale, { day: "numeric", month: "long" }),
+  };
 }

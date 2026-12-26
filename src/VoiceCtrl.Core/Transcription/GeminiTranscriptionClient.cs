@@ -21,17 +21,22 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
     // this path exists for completeness, not because it's expected to trigger often.
     private const int FilesApiThresholdBytes = 15 * 1024 * 1024;
 
+    /// <summary>A Dictation longer than this is asked for its whole text as JSON, with no Original
+    /// (4.1 · 42): asked for both, Gemini kept only the first part of 20-60 s clips.</summary>
+    internal const int LongDictationBytes = 20 * 32_000;
+
     private readonly HttpClient _httpClient;
     private readonly GeminiFilesApiUploader _filesApiUploader;
     private readonly Func<string> _apiKey;
-    private readonly string _modelId;
-    private IReadOnlyList<string> _models;
+    private readonly Func<string> _modelId;
+    private readonly IReadOnlyList<string>? _modelsOverride;
 
-    /// <summary>The models to try, primary first; the benches set one to measure it alone.</summary>
-    internal IReadOnlyList<string> Models { get => _models; init => _models = value; }
+    /// <summary>The models to try, primary first, read at each request; the benches set one to measure it alone.</summary>
+    internal IReadOnlyList<string> Models { get => _modelsOverride ?? ModelsFor(_modelId()); init => _modelsOverride = value; }
     private readonly string _thinkingLevel;
     private readonly Func<string> _cleanupLevel;
     private readonly Func<bool> _pressEnter;
+    private readonly Func<bool> _spokenSymbols;
     private readonly Func<StyleSettings> _styles;
     private readonly string _styleNotes;
     private readonly bool _enableToneAwareness;
@@ -49,9 +54,11 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
     /// Settings applies to the next Dictation. Defaults to the level in <paramref name="config"/>.</param>
     /// <param name="pressEnter">The Press Enter setting, read at each request. Defaults to off.</param>
     /// <param name="styles">The Style screen's settings, read at each request. Defaults to a fresh install's.</param>
+    /// <param name="spokenSymbols">The Spoken symbols setting, read at each request. Defaults to on.</param>
     /// <param name="ledger">Told the transcript Gemini edited, for the Dictations screen's Original.</param>
     /// <param name="foregroundWindowTitleProvider">The foreground window's title, which names a browser's
     /// site. Defaults to the real one, or to none when <paramref name="foregroundProcessNameProvider"/> is given.</param>
+    /// <param name="handler">Where requests go; the network by default, a fake server in tests.</param>
     public GeminiTranscriptionClient(
         AppConfig config,
         Func<string?>? foregroundProcessNameProvider = null,
@@ -61,13 +68,16 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
         Func<bool>? pressEnter = null,
         SmartCleanupLedger? ledger = null,
         Func<string?>? foregroundWindowTitleProvider = null,
-        Func<StyleSettings>? styles = null)
+        Func<StyleSettings>? styles = null,
+        Func<bool>? spokenSymbols = null,
+        HttpMessageHandler? handler = null,
+        Func<string>? model = null)
     {
         _ledger = ledger;
+        _spokenSymbols = spokenSymbols ?? (() => true);
         _personalization = personalization ?? PersonalizationStore.Empty;
         _apiKey = apiKey ?? (() => config.GeminiApiKey);
-        _modelId = config.GeminiModelId;
-        _models = ModelsFor(_modelId);
+        _modelId = model ?? (() => config.GeminiModelId);
         _thinkingLevel = config.ThinkingLevel;
         _cleanupLevel = cleanupLevel ?? (() => config.CleanupLevel);
         _pressEnter = pressEnter ?? (() => false);
@@ -84,7 +94,7 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
                                     (foregroundProcessNameProvider is null ? ForegroundAppDetector.GetForegroundWindowTitle : () => null);
         // The request deadline is set per request (RequestTimeoutFor), because a 20-minute recording
         // needs minutes to answer where a sentence needs seconds.
-        _httpClient = new HttpClient
+        _httpClient = new HttpClient(handler ?? new HttpClientHandler(), disposeHandler: handler is null)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
@@ -95,7 +105,7 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/{_modelId}");
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/{_modelId()}");
             request.Headers.Add("x-goog-api-key", _apiKey());
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(5));
@@ -170,9 +180,9 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
         string? processName = _getForegroundProcessName();
         PromptContext promptContext = GeminiPrompt.ContextFor(
             _personalization.Profiles.Resolve(processName), processName,
-            new PromptDefaults(_cleanupLevel(), _enableToneAwareness, _promptStyleApps, _chatStyleApps, _pressEnter(), _styles()),
+            new PromptDefaults(_cleanupLevel(), _enableToneAwareness, _promptStyleApps, _chatStyleApps, _pressEnter(), _styles(), _spokenSymbols()),
             _getForegroundWindowTitle());
-        IReadOnlyList<DictionaryEntry> dictionary = _personalization.Dictionary;
+        IReadOnlyList<DictionaryEntry> dictionary = _personalization.DictationWords;
 
         // The kind, never the window title: a title can hold an email's subject.
         SimpleFileLogger.LogInfo(
@@ -180,39 +190,89 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
             $"formatting={(promptContext.FormattingHint is null ? "none" : "set")} " +
             $"cleanup={promptContext.CleanupLevel} email={promptContext.EmailLayout} dictionary={dictionary.Count}");
 
-        var request = new GenerateContentRequest
-        {
-            Contents =
-            [
-                new RequestContent
-                {
-                    Role = "user",
-                    Parts = [new RequestPart { Text = GeminiPrompt.Build(promptContext, _styleNotes, dictionary) }, audioPart],
-                },
-            ],
-            GenerationConfig = new GenerationConfig { ThinkingConfig = new ThinkingConfig { ThinkingLevel = _thinkingLevel } },
-        };
+        bool wholeText = wavBytes.Length > LongDictationBytes;
 
-        // The primary model, then the backup if it is busy or gives no first answer in time (ticket 60).
-        string text = await ModelAttempts.RunAsync(
-            _models, ModelAttempts.AudioDeadline(wavBytes.Length),
-            (model, token) => AskAsync(model, request, RequestTimeoutFor(wavBytes.Length), token),
+        // A long Dictation's rules go as standing instructions and its answer is JSON (4.1 · 42): in the
+        // user turn, 3.6 Flash wrote its reasoning ahead of a minute's text, and the JSON keeps it apart.
+        GenerateContentRequest RequestFor(string model)
+        {
+            string prompt = GeminiPrompt.Build(promptContext, _styleNotes, dictionary, wholeText, flashLite: IsFlashLite(model));
+            return new GenerateContentRequest
+            {
+                SystemInstruction = wholeText ? new SystemInstruction { Parts = [new RequestPart { Text = prompt }] } : null,
+                Contents = [new RequestContent { Role = "user", Parts = wholeText ? [audioPart] : [new RequestPart { Text = prompt }, audioPart] }],
+                GenerationConfig = new GenerationConfig
+                {
+                    ThinkingConfig = new ThinkingConfig { ThinkingLevel = _thinkingLevel },
+                    ResponseMimeType = wholeText ? "application/json" : null,
+                    ResponseSchema = wholeText ? WholeTextSchema() : null,
+                },
+            };
+        }
+
+        // The primary model, then the backup if it is busy, gives no first answer in time, or answers a
+        // long Dictation with no text in it (ticket 60, 4.1 · 42).
+        (string text, string answeredBy) = await ModelAttempts.RunAsync(
+            Models, ModelAttempts.AudioDeadline(wavBytes.Length),
+            async (model, token) =>
+            {
+                string answer = await AskAsync(model, RequestFor(model), RequestTimeoutFor(wavBytes.Length), token).ConfigureAwait(true);
+                return (!wholeText ? answer
+                    : GeminiOutput.WholeText(answer) ?? throw new OnlineServiceException(
+                        System.Net.HttpStatusCode.BadGateway, "Gemini's answer held no text.", OnlineProvider.Gemini), model);
+            },
             "Online Dictation (Gemini)", cancellationToken).ConfigureAwait(true);
+        bool flashLite = IsFlashLite(answeredBy);
 
         string trimmed = text.Trim();
-        if (trimmed == NoSpeechSentinel)
+        if (trimmed == NoSpeechSentinel || trimmed.Length == 0)
         {
             return null;
         }
 
-        (string finalText, string? original) = GeminiOutput.Split(trimmed);
+        (string finalText, string? original) = wholeText ? (trimmed, null) : GeminiOutput.Split(trimmed);
+        Func<string, bool> isOrdinaryWord = word => BuiltInVocabulary.Shared.IsOrdinaryWord(word);
+        if (flashLite)
+        {
+            finalText = PasteLayout.ShortTextAsOneBlock(finalText, original ?? finalText, promptContext, isOrdinaryWord);
+        }
+
+        // Flash-Lite wrote the names as words; the careful rules write the characters, as Offline.
+        if (flashLite && promptContext.SpokenSymbols)
+        {
+            finalText = SpokenSymbolRules.DotAfterDeterminerAsWord(SpokenSymbolRules.Apply(finalText));
+
+            // Lite still writes code now and then ('print("Hello, World!")' for "print open quote hello world
+            // close quote") or drops a spoken bullet; where its symbols differ from the rules', the rules win.
+            if (original is not null && SpokenSymbolRules.Apply(OfflineTextPostProcessor.Clean(original)) is var byRules &&
+                SpokenSymbolRules.SymbolsDiffer(finalText, byRules))
+            {
+                SimpleFileLogger.LogInfo("Online Dictation: Flash-Lite's symbols differ from the rules'; using the words as said.");
+                finalText = byRules;
+            }
+        }
+
         if (original is not null)
         {
             _ledger?.Record(original);
+
+            // "the slash command" written as "the /include command": the words as said, by the careful rules.
+            if (promptContext.SpokenSymbols && SpokenSymbolRules.DroppedNameTalkedAbout(original, finalText))
+            {
+                SimpleFileLogger.LogInfo("Online Dictation: a symbol's name the speaker talked about was turned into code; using the words as said.");
+                finalText = SpokenSymbolRules.Apply(OfflineTextPostProcessor.Clean(original));
+            }
         }
 
-        return PasteLayout.Finish(finalText, promptContext, word => BuiltInVocabulary.Shared.IsOrdinaryWord(word));
+        return PasteLayout.Finish(finalText, promptContext, isOrdinaryWord);
     }
+
+    private static System.Text.Json.Nodes.JsonObject WholeTextSchema() => new()
+    {
+        ["type"] = "OBJECT",
+        ["properties"] = new System.Text.Json.Nodes.JsonObject { ["text"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "STRING" } },
+        ["required"] = new System.Text.Json.Nodes.JsonArray("text"),
+    };
 
     /// <summary>One generateContent call with <paramref name="model"/>; the text it answered.</summary>
     private async Task<string> AskAsync(string model, GenerateContentRequest request, TimeSpan timeout, CancellationToken cancellationToken)
@@ -232,9 +292,7 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
         }
 
         GenerateContentResponse? parsed = JsonSerializer.Deserialize<GenerateContentResponse>(body);
-        string? text = parsed?.Candidates?
-            .FirstOrDefault()?.Content?.Parts?
-            .FirstOrDefault(p => p.Text is not null)?.Text;
+        string? text = parsed?.AnswerText();
 
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -245,9 +303,11 @@ public sealed class GeminiTranscriptionClient : ITranscriptionClient
         return text;
     }
 
-    /// <summary>The configured model, then the preset table's backup.</summary>
-    internal static IReadOnlyList<string> ModelsFor(string primary) =>
-        primary == OnlinePresets.GeminiBackup ? [primary, OnlinePresets.GeminiModel] : [primary, OnlinePresets.GeminiBackup];
+    /// <summary>Gemini Flash-Lite, which free keys mostly get (4.1 · 69): its own prompt notes and layout fixes.</summary>
+    internal static bool IsFlashLite(string model) => model.Contains("flash-lite", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The configured model, then the preset table's backup for it.</summary>
+    internal static IReadOnlyList<string> ModelsFor(string primary) => [primary, OnlinePresets.BackupFor(primary)];
 
     private static string ExtractErrorMessage(string body)
     {

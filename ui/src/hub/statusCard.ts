@@ -34,5 +34,24 @@ export function statusCardState(status: AppStatus, actions: StatusActions): Stat
         fix: status.offlineFallback ? "Using Offline until it's fixed" : "Fix it in Settings",
         onFix: () => actions.openSettingsRow("api-key"),
       };
+    case "onlineUsedUp": {
+      // Out of credit or of today's free requests (4.1 · 83): Auto uses Offline meanwhile.
+      const credit = status.usedUp?.reason !== "dailyLimit";
+      const until = status.usedUp ? resetTime(status.usedUp.until) : "";
+      return {
+        kind: "warning",
+        icon: "key",
+        title: credit ? `${status.provider} credit used up` : `${status.provider} daily limit reached`,
+        fix: status.offlineFallback
+          ? credit ? "Using Offline until you top up" : `Using Offline until ${until}`
+          : credit ? "Top up to keep using Online" : `Online again at ${until}`,
+        onFix: () => actions.openSettingsRow("api-key"),
+      };
+    }
   }
+}
+
+/** "09:00", in this PC's clock, for when a daily limit resets. */
+export function resetTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

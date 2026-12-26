@@ -44,7 +44,7 @@ public class EmailWriterTests
         public string Cleanup { get; set; } = CleanupLevels.Standard;
         public AppProfile? Profile { get; set; }
         public TranscriptionModePreference Mode { get; set; } = TranscriptionModePreference.Offline;
-        public StyleSettings Styles { get; set; } = new() { YourName = "Alex Kim" };
+        public StyleSettings Styles { get; set; } = new();
         public FakeBodyWriter Online { get; } = new();
         public FakeBodyWriter Offline { get; } = new();
         public ApiKeyHealth KeyHealth { get; } = new();
@@ -52,11 +52,11 @@ public class EmailWriterTests
 
         public EmailWriter Writer() => new(
             () => GeminiPrompt.ContextFor(Profile, App, new PromptDefaults(Cleanup, ToneAwareness: true, [], [], Styles: Styles)),
-            () => Styles, PersonalizationStore.Empty, () => Mode, Online, Offline, KeyHealth, () => Network);
+            PersonalizationStore.Empty, () => Mode, Online, Offline, KeyHealth, () => Network);
     }
 
     [Fact]
-    public void ARequestInAnEmailApp_IsRecognised_WithTheAppsStyleAndYourName()
+    public void ARequestInAnEmailApp_IsRecognised_WithTheAppsStyle()
     {
         EmailWriter writer = new Setup().Writer();
         EmailRequest? request = writer.ForInstruction(Request);
@@ -64,7 +64,6 @@ public class EmailWriterTests
         Assert.True(writer.AppliesHere());
         Assert.NotNull(request);
         Assert.Equal(Style.Formal, request.Style);
-        Assert.Equal("Alex Kim", request.YourName);
     }
 
     [Theory]
@@ -98,14 +97,15 @@ public class EmailWriterTests
         Assert.Null(new Setup().Writer().ForInstruction("make it shorter"));
 
     [Fact]
-    public async Task Offline_TheLocalModelWritesIt_AndCodeSetsGreetingAndSignOff()
+    public async Task Offline_TheLocalModelWritesIt_AndCodeSetsGreetingAndSignOff_WithNoNameUnderIt()
     {
         var setup = new Setup();
         EmailWriter writer = setup.Writer();
 
         string? email = await writer.WriteAsync(writer.ForInstruction(Request)!, CancellationToken.None);
 
-        Assert.Equal("Dear Mark,\n\nThank you for your time. I really appreciate it.\n\nKind regards,\nAlex Kim", email);
+        // The email app adds the user's signature under the sign-off (4.1 · 45).
+        Assert.Equal("Dear Mark,\n\nThank you for your time. I really appreciate it.\n\nKind regards,", email);
         Assert.Single(setup.Offline.Calls);
         Assert.Empty(setup.Online.Calls);
     }
@@ -113,14 +113,14 @@ public class EmailWriterTests
     [Fact]
     public async Task TheEmailAppsStyle_IsApplied()
     {
-        var setup = new Setup { Styles = new StyleSettings { Email = Style.Casual, YourName = "Alex" } };
+        var setup = new Setup { Styles = new StyleSettings { Email = Style.Casual } };
         setup.Offline.Reply = "I can't thank you enough. It was great.";
         EmailWriter writer = setup.Writer();
 
         string? email = await writer.WriteAsync(writer.ForInstruction(Request)!, CancellationToken.None);
 
         // Casual: no closing full stop on a line; the contraction stays.
-        Assert.Equal("Hi Mark,\n\nI can't thank you enough. It was great\n\nBest,\nAlex", email);
+        Assert.Equal("Hi Mark,\n\nI can't thank you enough. It was great\n\nBest,", email);
     }
 
     [Fact]

@@ -59,13 +59,12 @@ const CORE_ORDER: readonly AppKind[] = ["email", "workChat", "personalChat", "do
 export interface StyleScenario {
   styles?: Partial<Record<AppKind, Style>>;
   moved?: Record<string, AppKind>;
-  yourName?: string;
 }
 
 /** Reads a scenario from the page URL, e.g. `hub.html?style=moved`. */
 export function styleFromQuery(search: string): StyleScenario {
   const q = new URLSearchParams(search);
-  return q.get("style") === "moved" ? { moved: { Discord: "workChat", mattermost: "workChat" }, yourName: "Alex" } : {};
+  return q.get("style") === "moved" ? { moved: { Discord: "workChat", mattermost: "workChat" } } : {};
 }
 
 const DEFAULTS: Record<AppKind, Style | null> = {
@@ -83,7 +82,6 @@ const ownKind = (app: string): AppKind | null =>
 export function installStyleMock(host: MockHost, scenario: StyleScenario = {}): void {
   const styles: Record<AppKind, Style | null> = { ...DEFAULTS, ...scenario.styles };
   let moved: Record<string, AppKind> = { ...scenario.moved };
-  let yourName = scenario.yourName ?? "";
 
   const examples = (kind: AppKind): StyleExample[] =>
     kind === "aiPrompt"
@@ -100,16 +98,11 @@ export function installStyleMock(host: MockHost, scenario: StyleScenario = {}): 
         .map(([name]) => ({ id: name, name: name.charAt(0).toUpperCase() + name.slice(1), moved: true }));
       return { kind, style: styles[kind], apps: [...known, ...added], examples: examples(kind) };
     }),
-    yourName,
   });
 
   host.handle("style.get", () => view());
   host.handle("style.set", ({ kind, style }) => {
     if (kind !== "aiPrompt") styles[kind] = style;
-    return view();
-  });
-  host.handle("style.setName", ({ name }) => {
-    yourName = name.trim().replace(/\s+/g, " ").slice(0, 60);
     return view();
   });
   host.handle("style.moveApp", ({ app, kind }) => {

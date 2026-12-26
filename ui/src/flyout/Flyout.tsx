@@ -114,7 +114,7 @@ export function Flyout({ bridge, snapshot }: FlyoutProps) {
           Open VoiceCtrl
         </MenuItem>
         <MenuItem icon="copy" disabled={!opening.hasLatest} onSelect={() => void bridge.call("tray.copyLatest", {})}>
-          Copy latest Transcription
+          Copy latest Dictation
         </MenuItem>
         <MenuItem icon={paused ? "play" : "pause"} onSelect={() => void bridge.call("app.setPaused", { paused: !paused })}>
           {paused ? "Resume" : "Pause"}

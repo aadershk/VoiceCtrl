@@ -209,6 +209,15 @@ jobs:
         shell: pwsh
         run: Copy-Item "Releases/$env:PACK_ID-${{ needs.package.outputs.version }}-full.nupkg" UpdateFeed
 
+      # The last public release, which every user moves from (4.1 · 53).
+      - name: Download the previous release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory Previous | Out-Null
+          Invoke-WebRequest "https://github.com/aadershk/VoiceCtrl/releases/latest/download/${{ env.SETUP_NAME }}" -OutFile "Previous/${{ env.SETUP_NAME }}"
+
+      # Releases/ holds this release, its feed file and its signed manifest: the feed the previous
+      # release's updater is pointed at.
       - name: Install lifecycle checks
         shell: powershell
         run: >
@@ -216,6 +225,9 @@ jobs:
           -Setup Releases/${{ env.PACK_ID }}-win-Setup.exe
           -UpdateFeed UpdateFeed
           -UpdateVersion ${{ needs.package.outputs.next }}
+          -PreviousSetup Previous/${{ env.SETUP_NAME }}
+          -ReleaseFeed Releases
+          -ReleaseVersion ${{ needs.package.outputs.version }}
 
       # A trial build is installed from here; a tag build goes to the draft release instead.
       - name: Upload installer

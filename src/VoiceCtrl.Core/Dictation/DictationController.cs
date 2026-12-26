@@ -32,6 +32,9 @@ public sealed partial class DictationController
     /// <summary>The level stream's cap: 60 Hz.</summary>
     private static readonly TimeSpan MinLevelInterval = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
 
+    /// <summary>How long after the release a Dictation waits for its Names from screen read.</summary>
+    internal static readonly TimeSpan ScreenNamesGrace = TimeSpan.FromMilliseconds(300);
+
     private readonly DictationCollaborators _collaborators;
     private readonly FailedDictationList _failed = new();
 
@@ -130,7 +133,7 @@ public sealed partial class DictationController
             case OverlayPhase.Notice when IsListeningView:
                 return StopAsync(_active!);
 
-            // The "Still transcribing" and "Taking longer" notices sit over a running transcription.
+            // The "Still transcribing" notice sits over a running transcription.
             case OverlayPhase.Notice when _active is not null:
                 return Task.CompletedTask;
 
@@ -182,9 +185,19 @@ public sealed partial class DictationController
     /// <summary>
     /// Esc or the Overlay's ✕ during a Dictation: nothing is transcribed or pasted. A recording of
     /// more than 3 s is kept in memory for a while, with an Undo notice, when Keep Dictations is
-    /// on (CONTEXT: Cancel, ADR-0004). Does nothing when no Dictation is in progress.
+    /// on (CONTEXT: Cancel, ADR-0004). With no Dictation in progress, the ✕ on "Ready for &lt;app&gt;"
+    /// ends the Waiting pastes instead; otherwise it does nothing.
     /// </summary>
-    public void Cancel() => Discard(afterCancel: true);
+    public void Cancel()
+    {
+        if (_active is null && _waiting.Count > 0)
+        {
+            EndWaits();
+            return;
+        }
+
+        Discard(afterCancel: true);
+    }
 
     /// <summary>Drops the Dictation in progress. A Cancel plays the "thrown away" exit; a tap's
     /// discard is not a gesture the user made on purpose, so it just leaves.</summary>
@@ -197,8 +210,9 @@ public sealed partial class DictationController
 
         _active = null;
         dictation.Cancellation.Cancel();
-        dictation.SlowTimer?.Dispose();
+        dictation.Live?.Dispose();
         dictation.DisposeLimitTimers();
+        _ = ReleaseRewriteSourceAsync(dictation);
         Guid? kept = null;
         if (dictation.IsListening)
         {
@@ -269,6 +283,10 @@ public sealed partial class DictationController
 
     private void StartNow(bool startedByHold, bool isRewrite, bool isLocked)
     {
+        // A hold is timed from the press: slow work below (a microphone waking from an idle) must
+        // not turn a short word into a tap that is thrown away (4.1 · 73).
+        DateTimeOffset pressedAt = _collaborators.Timer.UtcNow;
+        ILiveTranscript? live = BeginLive(isRewrite);
         try
         {
             // First, before any Overlay work: the user is already speaking, and every millisecond
@@ -277,6 +295,8 @@ public sealed partial class DictationController
         }
         catch (Exception ex)
         {
+            DetachLive();
+            live?.Dispose();
             SimpleFileLogger.LogError("StartRecording", ex);
             ShowNotice(OverlayNotice.MicUnavailable);
             return;
@@ -284,13 +304,46 @@ public sealed partial class DictationController
 
         _collaborators.Ducker.Duck();
         _collaborators.SoundCues.Play(SoundCue.Start);
-        _ = isRewrite ? PrewarmRewriteAsync() : _collaborators.Transcription.PrewarmConnectionAsync();
+        _collaborators.PasteEdits?.Stop();
 
-        var dictation = new ActiveDictation(
-            _collaborators.Timer.UtcNow, startedByHold, _collaborators.ForegroundApp.CurrentAppName()) { IsRewrite = isRewrite, IsLocked = isLocked };
+        // Before the prime: it reads the rules of the app the start window pins, and a prime sent
+        // first read the last Dictation's app (4.1 · 65: Word after Gmail read Word's rules after the release).
+        PasteTarget? target = CapturePasteTarget();
+
+        // Off this thread: after a start or an idle the prime launches the Smart cleanup model (a
+        // process start and a 2–4 GB read) before its first await, and the pill waited for it (4.1 · 73).
+        _ = Task.Run(() => isRewrite ? PrewarmRewriteAsync() : _collaborators.Transcription.PrewarmConnectionAsync());
+
+        var dictation = new ActiveDictation(pressedAt, startedByHold, _collaborators.ForegroundApp.CurrentAppName())
+        {
+            IsRewrite = isRewrite,
+            IsLocked = isLocked,
+            Target = target,
+            Live = live,
+            ScreenNames = ReadScreenNames(),
+        };
         _active = dictation;
         SetView(ListeningView(dictation));
         ScheduleRecordingLimit(dictation);
+        if (isRewrite)
+        {
+            dictation.Source = FindRewriteSourceAsync(dictation);
+            _ = ReadRewriteSourceAheadAsync(dictation);
+        }
+    }
+
+    /// <summary>Starts reading the window for Names from screen (4.1 · 21). Never throws.</summary>
+    private Task ReadScreenNames()
+    {
+        try
+        {
+            return _collaborators.ScreenNames?.ReadAsync() ?? Task.CompletedTask;
+        }
+        catch (Exception ex)
+        {
+            SimpleFileLogger.LogError("NamesFromScreen", ex);
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>Ends recording and hands the clip on. Never throws: an unforeseen failure is
@@ -299,8 +352,6 @@ public sealed partial class DictationController
     {
         dictation.IsListening = false;
         dictation.DisposeLimitTimers();
-        _collaborators.Ducker.Restore();
-        _collaborators.SoundCues.Play(SoundCue.Stop);
         BeginTranscribing(dictation);
 
         try
@@ -308,7 +359,20 @@ public sealed partial class DictationController
             AudioClip clip;
             try
             {
-                clip = await _collaborators.Recorder.StopAsync().ConfigureAwait(true);
+                try
+                {
+                    // A start landing while the microphone is still closing waits for it, as after an Esc.
+                    Task<AudioClip> stopping = StopRecorderAsync();
+                    _discarding = stopping;
+                    clip = await stopping.ConfigureAwait(true);
+                }
+                finally
+                {
+                    // Once the microphone is closed: it may stay open a moment for a last word still
+                    // sounding (4.1 · 61), and neither the cue nor resumed media belongs in the recording.
+                    _collaborators.Ducker.Restore();
+                    _collaborators.SoundCues.Play(SoundCue.Stop);
+                }
             }
             catch (Exception ex) when (!IsSuperseded(dictation))
             {
@@ -348,6 +412,14 @@ public sealed partial class DictationController
             dictation.Audio = clip.WavBytes;
             dictation.AudioLength = clip.Duration;
 
+            // A window still being read gets a moment more; past it the Dictation goes without the
+            // window's names (the box's own are in by then).
+            await Task.WhenAny(dictation.ScreenNames, Task.Delay(ScreenNamesGrace)).ConfigureAwait(true);
+            if (IsSuperseded(dictation))
+            {
+                return;
+            }
+
             await (dictation.IsRewrite
                 ? RewriteAndPasteAsync(dictation, clip.WavBytes)
                 : TranscribeAndPasteAsync(dictation, clip.WavBytes, clip.Duration, _collaborators.Transcription)).ConfigureAwait(true);
@@ -361,6 +433,13 @@ public sealed partial class DictationController
                 ReturnToRest();
             }
         }
+        finally
+        {
+            dictation.Live?.Dispose();
+
+            // A rewrite that pasted nothing lets go of the last Dictation it selected at the press.
+            await ReleaseRewriteSourceAsync(dictation).ConfigureAwait(true);
+        }
     }
 
     /// <summary>The shared tail of a Dictation and an Overlay Retry: transcribe, record, paste,
@@ -370,7 +449,7 @@ public sealed partial class DictationController
         string? text;
         try
         {
-            text = await client.TranscribeAsync(audio, dictation.Cancellation.Token).ConfigureAwait(true);
+            text = await TranscribeAsync(dictation, audio, client).ConfigureAwait(true);
         }
         catch (Exception) when (IsSuperseded(dictation))
         {
@@ -405,6 +484,12 @@ public sealed partial class DictationController
         // Taken before anything else can start a new transcription and clear it.
         string? original = _collaborators.TakeOriginal();
 
+        if (Practice is { } practice && practice(text))
+        {
+            ShowPasted(dictation.HitLimit);
+            return;
+        }
+
         // Read at each Dictation, so the Settings switch applies to the next one.
         PressEnterResult spoken = _collaborators.PressEnter()
             ? PressEnterDetector.Detect(text)
@@ -416,48 +501,17 @@ public sealed partial class DictationController
             original = PressEnterDetector.Detect(original).Text;
         }
 
-        InjectionResult result;
-        if (text.Length == 0)
+        // Only "press enter" was said (empty text): Enter is sent, e.g. for a message typed by hand,
+        // and there is nothing to keep or paste again. Otherwise the text is kept before the paste
+        // is attempted: the case worth covering is exactly the one where the paste doesn't land, and
+        // Paste Again or the Dictations screen can then recover it.
+        if (text.Length > 0)
         {
-            // Only "press enter" was said: send it, e.g. for a message typed by hand. There is
-            // nothing to keep or paste again.
-            result = InjectionResult.Injected;
-        }
-        else
-        {
-            // Kept before the paste is attempted: the case worth covering is exactly the one where
-            // the paste doesn't land, and Paste Again or the Dictations screen can then recover it.
             _collaborators.LastTranscription.Set(text);
-            _collaborators.History.Add(text, dictation.AppName, original);
-            result = await _collaborators.Injector.InjectAsync(text).ConfigureAwait(true);
+            _collaborators.History.Add(text, dictation.AppName, original, audioLength);
         }
 
-        switch (result)
-        {
-            case InjectionResult.Injected:
-                // Only after a paste that landed: Enter into the wrong window, or with the text
-                // missing, would send something the user never meant to send.
-                if (spoken.PressEnter)
-                {
-                    PressEnter();
-                }
-
-                _collaborators.SoundCues.Play(SoundCue.Done);
-                if (dictation.HitLimit)
-                {
-                    ShowNotice(OverlayNotice.RecordingLimitReached);
-                }
-                else
-                {
-                    ShowForAWhile(new OverlayView { Phase = OverlayPhase.Pasted }, PastedDuration);
-                }
-
-                break;
-
-            default:
-                ShowPasteNotice(result);
-                break;
-        }
+        await DeliverAsync(dictation, text, spoken.PressEnter).ConfigureAwait(true);
     }
 
     private void PressEnter()
@@ -472,48 +526,8 @@ public sealed partial class DictationController
         }
     }
 
-    private static readonly OverlayView TranscribingView =
-        new() { Phase = OverlayPhase.Transcribing, Controls = OverlayControls.Cancel };
-
-    private void ShowNotice(OverlayNotice notice, string? key = null) =>
-        ShowForAWhile(new OverlayView { Phase = OverlayPhase.Notice, Notice = notice, NoticeKey = key }, NoticeDuration);
-
-    /// <summary>Shows a passing outcome or message, then returns to rest unless something else
-    /// has replaced it by then.</summary>
-    private void ShowForAWhile(OverlayView view, TimeSpan duration)
-    {
-        SetView(view);
-        _pendingReturn = _collaborators.Timer.Schedule(duration, ReturnToRest);
-    }
-
-    private void ReturnToRest() => ReturnToRest(afterCancel: false);
-
-    private void ReturnToRest(bool afterCancel) =>
-        SetView(_rest == OverlayPhase.Ready
-            ? new OverlayView { Phase = OverlayPhase.Ready, Controls = OverlayControls.Start, AfterCancel = afterCancel }
-            : (_alwaysShow ? OverlayView.Handle : OverlayView.Hidden) with { AfterCancel = afterCancel });
-
     /// <summary>True once <paramref name="dictation"/> was cancelled, so an await that returns
     /// late must not touch the Overlay or deliver anything.</summary>
     private bool IsSuperseded(ActiveDictation dictation) =>
         dictation.Cancellation.IsCancellationRequested || !ReferenceEquals(_active, dictation);
-
-    /// <summary>The only way the view changes. Any view change also cancels a pending timed
-    /// return, which belonged to the view being replaced.</summary>
-    private void SetView(OverlayView view)
-    {
-        _pendingReturn?.Dispose();
-        _pendingReturn = null;
-        // Also while a notice sits over a running transcription: Esc is still its Cancel.
-        _swallowEscape = view.Phase is OverlayPhase.Listening or OverlayPhase.Transcribing || _active is not null;
-        _isListening = view.Phase == OverlayPhase.Listening;
-
-        if (view == View)
-        {
-            return;
-        }
-
-        View = view;
-        ViewChanged?.Invoke(view);
-    }
 }

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import type { AppKind, RunningApp, Style, StyleApp, StyleGroup, StyleView } from "../../bridge/contracts.g";
-import { Button, Icon, Menu, MenuAnchor, MenuItem, Segmented, TextField } from "../../design/components";
+import type { ReactNode } from "react";
+import type { AppKind, ProfileEntry, RunningApp, Style, StyleApp, StyleGroup, StyleView } from "../../bridge/contracts.g";
+import { Button, Menu, MenuAnchor, MenuItem, Segmented } from "../../design/components";
 import { cx } from "../../design/cx";
 import { useHub } from "../hubContext";
 import { rowDomId, screenById } from "../screens";
-import { KIND_LABELS, KIND_NOTES, MOVE_APPS_ROW, STYLE_NOTES, STYLE_OPTIONS, YOUR_NAME_NOTE, YOUR_NAME_ROW } from "../styleCopy";
+import { KIND_LABELS, KIND_NOTES, MOVE_APPS_ROW, SET_APART_ROW, STYLE_NOTES, STYLE_OPTIONS } from "../styleCopy";
+import { useAppProfiles } from "./AppProfiles";
 import { SAVE_FAILED } from "./DictionaryScreen";
 import { ScreenHeader } from "./ScreenHeader";
 
@@ -13,13 +15,15 @@ const KINDS: readonly AppKind[] = ["personalChat", "workChat", "email", "documen
 /**
  * Style (ticket 56): how a Transcription reads in each kind of app. One card per kind with its Style,
  * a live example in that Style (Core writes it, exactly as a Dictation would read), and the apps on
- * that card, each of which can be moved to another kind. AI tools and code have no Style. "Your
- * name" closes the page.
+ * that card, each of which can be moved to another kind. AI tools and code have no Style. One app
+ * can also be set differently (a Profile; 4.1 · 45, owner's look A): its own Style, How polished,
+ * layout and note, shown in its kind's card. "Set an app differently" adds one at the top.
  */
 export function StyleScreen() {
   const { bridge, toast, isLanding } = useHub();
   const { label, subtitle } = screenById("style");
   const [view, setView] = useState<StyleView | null>(null);
+  const apart = useAppProfiles();
 
   useEffect(() => {
     void bridge.call("style.get", {}).then(setView, () => undefined);
@@ -46,9 +50,19 @@ export function StyleScreen() {
     void apply(() => bridge.call("style.moveApp", { app: id, kind }), `Moved ${name} to ${KIND_LABELS[kind]}`);
   };
 
+  const setApartButton = (
+    <span id={rowDomId(SET_APART_ROW)} className={cx("hub-landing", isLanding(SET_APART_ROW) && "hub-landing-flash")}>
+      <Button icon="plus" onClick={apart.openAdd}>
+        Set an app differently
+      </Button>
+    </span>
+  );
+  const ofKind = (kind: AppKind) => apart.profiles?.filter((p) => p.kind === kind) ?? [];
+
   return (
     <div className="hub-screen">
-      <ScreenHeader title={label} subtitle={subtitle} />
+      <ScreenHeader title={label} subtitle={subtitle} actions={setApartButton} />
+      {apart.adding}
       {view && (
         <>
           <div className="hub-style-cards">
@@ -60,27 +74,34 @@ export function StyleScreen() {
                 landing={i === 0 && isLanding(MOVE_APPS_ROW)}
                 onStyle={(style) => setStyle(group.kind, style)}
                 onMove={move}
+                setApart={ofKind(group.kind)}
+                wide={ofKind(group.kind).some(apart.isEditing)}
+                renderRow={apart.row}
               />
             ))}
           </div>
-          <YourName name={view.yourName} landing={isLanding(YOUR_NAME_ROW)} onSave={(name) => void apply(() => bridge.call("style.setName", { name }))} />
         </>
       )}
     </div>
   );
 }
 
-function StyleCard({ group, landingRow, landing, onStyle, onMove }: {
+function StyleCard({ group, landingRow, landing, onStyle, onMove, setApart, wide, renderRow }: {
   group: StyleGroup;
   landingRow: string | undefined;
   landing: boolean;
   onStyle: (style: Style) => void;
   onMove: (app: StyleApp | RunningApp, kind: AppKind) => void;
+  /** The apps of this kind set differently, shown under its apps. */
+  setApart: readonly ProfileEntry[];
+  /** True while one of them is being edited: the card takes the whole row. */
+  wide: boolean;
+  renderRow: (profile: ProfileEntry) => ReactNode;
 }) {
   const example = group.examples.find((e) => e.style === group.style) ?? group.examples[0];
   const titleId = `style-${group.kind}`;
   return (
-    <section className={cx("hub-style-card", group.style === null && "hub-style-card-plain")} aria-labelledby={titleId}>
+    <section className={cx("hub-style-card", group.style === null && "hub-style-card-plain", wide && "hub-style-card-wide")} aria-labelledby={titleId}>
       <div className="hub-style-head">
         <h2 id={titleId} className="hub-style-title">{KIND_LABELS[group.kind]}</h2>
         <span className="vc-meta">{KIND_NOTES[group.kind]}</span>
@@ -101,6 +122,17 @@ function StyleCard({ group, landingRow, landing, onStyle, onMove }: {
         ))}
         <AddApp kind={group.kind} onMove={onMove} />
       </div>
+      {setApart.length > 0 && (
+        <div className="hub-style-apart">
+          <span className="hub-style-apart-label">Set differently</span>
+          {setApart.map((profile, i) => (
+            <div key={profile.processName}>
+              {renderRow(profile)}
+              {i < setApart.length - 1 && <div className="vc-sep" />}
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -169,32 +201,5 @@ function AddApp({ kind, onMove }: { kind: AppKind; onMove: (app: RunningApp, kin
         </Menu>
       </MenuAnchor>
     </span>
-  );
-}
-
-/** "Your name": saved when the field is left, or on Enter. */
-function YourName({ name, landing, onSave }: { name: string; landing: boolean; onSave: (name: string) => void }) {
-  const [draft, setDraft] = useState(name);
-  useEffect(() => setDraft(name), [name]);
-  const save = () => {
-    if (draft.trim() !== name) onSave(draft);
-  };
-  return (
-    <section className="hub-style-name" aria-label="Your name">
-      <div id={rowDomId(YOUR_NAME_ROW)} className={cx("hub-style-name-field", landing && "hub-landing-flash")}>
-        <TextField
-          label="Your name"
-          value={draft}
-          placeholder="e.g. Alex"
-          maxLength={60}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={save}
-          onKeyDown={(event) => event.key === "Enter" && save()}
-        />
-        <span className="vc-meta">
-          <Icon name="mail" size={14} /> {YOUR_NAME_NOTE}
-        </span>
-      </div>
-    </section>
   );
 }

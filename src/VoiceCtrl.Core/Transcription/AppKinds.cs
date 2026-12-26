@@ -27,6 +27,10 @@ public static partial class AppKinds
 {
     public static bool IsChat(this AppKind kind) => kind is AppKind.WorkChat or AppKind.PersonalChat;
 
+    /// <summary>The terminals listed below: a command line, which never wants a closing full stop (ticket 31).</summary>
+    public static bool IsTerminal(string? processName) =>
+        processName is not null && Known.Any(app => app.Name == "Terminals" && app.Processes.Contains(processName, StringComparer.OrdinalIgnoreCase));
+
     /// <summary>Every app VoiceCtrl sorts by itself. "claude" is both the Claude app and Claude Code;
     /// a console app has no window of its own, so the terminals hosting it are listed too.</summary>
     public static IReadOnlyList<KnownApp> Known { get; } =
@@ -83,8 +87,16 @@ public static partial class AppKinds
 
     private static readonly HashSet<string> Browsers = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf", "waterfox", "chromium",
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "librewolf", "waterfox", "chromium", "dia",
     };
+
+    /// <summary>
+    /// A browser whose window title can't name the site, so the page's own title is read instead
+    /// (<see cref="Injection.ForegroundAppDetector.TitleOf"/>), with no browser name after it. Dia's
+    /// window title is the profile's name and then the page's title cut at about 35 characters
+    /// ("Personal: Inbox (3) - alex.doe@exa…", checked 2026-12-10).
+    /// </summary>
+    public static bool ReadsPageTitle(string? processName) => string.Equals(processName, "dia", StringComparison.OrdinalIgnoreCase);
 
     /// <param name="windowTitle">The foreground window's title; only read for a browser.</param>
     /// <param name="extraAiPromptApps">The advanced settings' prompt style apps, which win over the built-in kind.</param>
@@ -124,7 +136,7 @@ public static partial class AppKinds
     /// <summary>The known app a process (or, for a browser, the site in its title) is, if any.</summary>
     public static KnownApp? AppOf(string processName, string? windowTitle = null) =>
         ByProcess.TryGetValue(processName, out KnownApp? app) ? app
-        : Browsers.Contains(processName) && windowTitle is not null ? SiteOf(windowTitle)
+        : Browsers.Contains(processName) && windowTitle is not null ? SiteOf(windowTitle, namesItself: !ReadsPageTitle(processName))
         : null;
 
     /// <summary>The known app called <paramref name="name"/> on the Style screen, if any.</summary>
@@ -146,25 +158,30 @@ public static partial class AppKinds
 
     /// <summary>
     /// Sites put their own name last ("Inbox - alex@gmail.com - Gmail", "Chat | Sarah | Microsoft
-    /// Teams") and the browser adds its name after that. So the site is the last part once the
-    /// browser's is gone; a subject line or page title that only mentions a site comes earlier and
-    /// never counts. WhatsApp and Messenger put their name first ("(2) WhatsApp", "Messenger |
+    /// Teams") and the browser adds its name after that (Dia's page title, read instead, has none).
+    /// So the site is the last part once the browser's is gone; a subject line or page title that only
+    /// mentions a site comes earlier and never counts. WhatsApp and Messenger put their name first ("(2) WhatsApp", "Messenger |
     /// Facebook"), so a title's first part counts for them alone.
     /// </summary>
-    private static KnownApp? SiteOf(string windowTitle)
+    private static KnownApp? SiteOf(string windowTitle, bool namesItself)
     {
         List<string> parts = TitleSeparator().Split(windowTitle)
             .Select(part => MoreTabsSuffix().Replace(UnreadCount().Replace(part, string.Empty), string.Empty).Trim())
             .Where(part => part.Length > 0)
             .ToList();
 
-        // The browser's own name ("Google Chrome", "Microsoft Edge").
-        if (parts.Count < 2)
+        // The browser's own name ("Google Chrome", "Microsoft Edge"). An installed site, or one in an
+        // app window, has none: its title ends with the site's own name (4.1 · 72).
+        if (namesItself && parts.Count > 0 && !BySite.ContainsKey(parts[^1]))
+        {
+            parts.RemoveAt(parts.Count - 1);
+        }
+
+        if (parts.Count == 0)
         {
             return null;
         }
 
-        parts.RemoveAt(parts.Count - 1);
         if (BySite.TryGetValue(parts[^1], out KnownApp? app))
         {
             return app;

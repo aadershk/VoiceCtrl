@@ -9,7 +9,7 @@ const SIZES = [
   { width: 1920, height: 1080 },
   { width: 2560, height: 1440 },
 ] as const;
-const SCREENS = ["Dictations", "Dictionary", "Snippets", "Profiles", "Settings"] as const;
+const SCREENS = ["Dictations", "Dictionary", "Snippets", "Style", "Settings"] as const;
 const CONTENT_CAP = 1046;
 
 async function openScreen(page: Page, theme: string, screen: string): Promise<void> {

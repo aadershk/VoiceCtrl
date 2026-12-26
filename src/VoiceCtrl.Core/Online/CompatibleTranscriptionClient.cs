@@ -31,6 +31,7 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
     private readonly PersonalizationStore _personalization;
     private readonly Func<string> _cleanupLevel;
     private readonly Func<bool> _pressEnter;
+    private readonly Func<bool> _spokenSymbols;
     private readonly Func<StyleSettings> _styles;
     private readonly Func<string?> _foregroundProcessName;
     private readonly Func<string?> _foregroundWindowTitle;
@@ -53,9 +54,11 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
         SmartCleanupLedger? ledger = null,
         Func<string?>? foregroundProcessName = null,
         Func<string?>? foregroundWindowTitle = null,
-        HttpMessageHandler? handler = null)
+        HttpMessageHandler? handler = null,
+        Func<bool>? spokenSymbols = null)
     {
         _config = config;
+        _spokenSymbols = spokenSymbols ?? (() => true);
         _endpoint = endpoint;
         _key = key;
         _localSpeech = localSpeech;
@@ -77,7 +80,7 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
         string? processName = _foregroundProcessName();
         PromptContext context = GeminiPrompt.ContextFor(
             _personalization.Profiles.Resolve(processName), processName,
-            new PromptDefaults(_cleanupLevel(), _config.EnableToneAwareness, _config.PromptStyleApps, _config.ChatStyleApps, _pressEnter(), _styles()),
+            new PromptDefaults(_cleanupLevel(), _config.EnableToneAwareness, _config.PromptStyleApps, _config.ChatStyleApps, _pressEnter(), _styles(), _spokenSymbols()),
             _foregroundWindowTitle());
 
         // The kind, never the window title: a title can hold an email's subject.
@@ -95,7 +98,7 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
     private async Task<string?> HearAndCleanAsync(OnlineEndpoint endpoint, PromptContext context, byte[] wavBytes, CancellationToken cancellationToken)
     {
         // Two steps: the audio model writes the words down as said, the text model cleans them.
-        string prompt = endpoint.TwoStep ? VerbatimPrompt : GeminiPrompt.Build(context, _config.StyleNotes, _personalization.Dictionary);
+        string prompt = endpoint.TwoStep ? VerbatimPrompt : GeminiPrompt.Build(context, _config.StyleNotes, _personalization.DictationWords);
         IReadOnlyList<byte[]> pieces = AudioChunks.Split(wavBytes);
         if (pieces.Count > 1)
         {
@@ -165,7 +168,7 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
     /// <summary>The text model cleans and lays out <paramref name="transcript"/> by the Online rules.</summary>
     private async Task<string> CleanWordsAsync(OnlineEndpoint endpoint, PromptContext context, string transcript, CancellationToken cancellationToken)
     {
-        string system = TranscriptCleanupPrompt.System(context, _config.StyleNotes, _personalization.Dictionary);
+        string system = TranscriptCleanupPrompt.System(context, _config.StyleNotes, _personalization.DictationWords);
         List<string> cleaned = [];
         foreach (string part in WordParts(transcript, MaxWordsPerCleanup))
         {
@@ -178,7 +181,11 @@ public sealed class CompatibleTranscriptionClient : ITranscriptionClient
                 $"Online cleanup ({endpoint.Name})", cancellationToken).ConfigureAwait(false);
 
             // A reply that is not an edit of the words keeps the words: nothing said is lost.
-            cleaned.Add(TranscriptCleanupPrompt.Clean(reply, part) ?? part);
+            // So does one that turned a symbol's name the speaker talked about into code (ticket 32).
+            string? edited = TranscriptCleanupPrompt.Clean(reply, part);
+            cleaned.Add(edited is null || (context.SpokenSymbols && SpokenSymbolRules.DroppedNameTalkedAbout(part, edited))
+                ? (context.SpokenSymbols ? SpokenSymbolRules.Apply(part) : part)
+                : edited);
         }
 
         string text = Join(cleaned);

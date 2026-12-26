@@ -14,7 +14,7 @@ namespace VoiceCtrl.Input;
 /// rebound and disposed there, and its events fire there, so they only classify; the thread posts
 /// them on to the UI thread.
 /// </summary>
-internal sealed class KeyboardHook : IDisposable
+internal sealed partial class KeyboardHook : IDisposable
 {
     /// <summary>How long the Trigger Key must stay down before the hold starts: none. Recording
     /// begins on the key press so the first words are kept; the controller drops a hold shorter than
@@ -27,6 +27,15 @@ internal sealed class KeyboardHook : IDisposable
     /// threshold: a quick tap still switches the language, and the user is told about that clash
     /// where they choose the keys (VED-74).</summary>
     private const uint ShortcutBreakDelayMs = 500;
+
+    /// <summary>How long Rewrite keys that aren't the language switch stay down before the rewrite
+    /// begins. Win + Alt + P (a Saved rewrite) or Win + Alt + R (Windows records the screen) is
+    /// pressed within this, so it never starts a rewrite, blinks the pill or pauses music (4.1 · 43).
+    /// A spoken instruction starts well after it.</summary>
+    private const uint RewriteHoldThresholdMs = 150;
+
+    /// <summary>A hold of 4.0's Rewrite keys this long is an attempt to rewrite, not a shortcut.</summary>
+    private const long OldRewriteHoldMs = 500;
 
     private const int VkLeftWin = 0x5B;
     private const int VkRightWin = 0x5C;
@@ -45,9 +54,11 @@ internal sealed class KeyboardHook : IDisposable
     /// <summary>Keys whose key-down the capture swallowed. Their key-ups are swallowed too, even
     /// after the capture ends, so no app ever sees half a keystroke.</summary>
     private readonly HashSet<int> _swallowedDown = [];
+    private readonly LiftedKeys _lifted = new();
     private CtrlKeyTracker _hotkeyTracker = null!;
     private HoldBinding? _trigger;
     private HoldBinding? _rewrite;
+    private TriggerKeyTracker? _oldRewrite;
     private IntPtr _hookHandle;
     private readonly Dictionary<UIntPtr, HoldBinding> _timerOwners = [];
     private bool _escapeDownSwallowed;
@@ -78,8 +89,19 @@ internal sealed class KeyboardHook : IDisposable
     /// <summary>Another key went down during a Rewrite hold: a shortcut, not a rewrite.</summary>
     public event Action? RewriteHoldCancelled;
 
+    /// <summary>4.0's Rewrite keys were held like a rewrite and let go, by someone told about the
+    /// move once (<see cref="HotkeySettings.TellRewriteKeyMoved"/>).</summary>
+    public event Action? OldRewriteKeyHeld;
+
+    /// <summary>A real key went down and was passed on to the app (Learned words, 4.1 · 22).</summary>
+    public event Action? KeyTyped;
+
     /// <summary>Esc went down while <c>shouldSwallowEscape</c> said yes; the key never reaches the app.</summary>
     public event Action? EscapeSwallowed;
+
+    /// <summary>Esc went down and was left for the app (nothing to cancel). Ends Waiting pastes
+    /// (ticket 08), which must not take the key from the app the user is working in.</summary>
+    public event Action? EscapePassed;
 
     /// <summary>While capturing: a key went down (true) or up (false), normalized to its side.</summary>
     public event Action<int, bool>? CaptureKey;
@@ -104,14 +126,29 @@ internal sealed class KeyboardHook : IDisposable
                 () => TriggerTapped?.Invoke(), () => TriggerHoldStarted?.Invoke(), () => TriggerHoldEnded?.Invoke(), cancelled: null);
         }
 
-        // Ctrl + Shift (the default) starts many shortcuts, so another key before the hold begins
-        // makes it one of those and not a rewrite.
-        _rewrite = hotkeys.RewriteKeys is { Count: > 0 } rewriteVks
-            ? CreateBinding(rewriteVks, TriggerHoldThresholdMs, otherKeySpoilsHold: true, tapped: null, () => RewriteHoldStarted?.Invoke(), () => RewriteHoldEnded?.Invoke(), () => RewriteHoldCancelled?.Invoke())
-            : null;
+        // Rewrite keys can begin shortcuts (Win + Alt + P, Ctrl + Shift + T), so another key before
+        // the hold begins makes it one of those and not a rewrite. The language switch (Ctrl + Shift)
+        // keeps 4.0's timing: the hold begins at the press and a quick tap still switches.
+        _rewrite = null;
+        if (hotkeys.RewriteKeys is { Count: > 0 } rewriteVks)
+        {
+            bool languageSwitch = HotkeyConflicts.IsLayoutSwitch(rewriteVks);
+            _rewrite = CreateBinding(
+                rewriteVks, languageSwitch ? TriggerHoldThresholdMs : RewriteHoldThresholdMs, otherKeySpoilsHold: true,
+                tapped: null, () => RewriteHoldStarted?.Invoke(), () => RewriteHoldEnded?.Invoke(), () => RewriteHoldCancelled?.Invoke(), deferShortcutBreak: languageSwitch);
+        }
+
+        // 4.0's Rewrite keys are only watched, to say once that they moved: Windows still gets them
+        // untouched (the language switch, Ctrl + Shift + T). Its threshold is checked at the release.
+        _oldRewrite = null;
+        if (hotkeys is { TellRewriteKeyMoved: true, RewriteEnabled: true, RewriteVks: null })
+        {
+            _oldRewrite = new TriggerKeyTracker(HotkeySettings.OldDefaultRewriteVks, OldRewriteHoldMs, IsKeyActuallyDown, otherKeySpoilsHold: true);
+            _oldRewrite.HoldEnded += () => OldRewriteKeyHeld?.Invoke();
+        }
     }
 
-    private HoldBinding CreateBinding(IReadOnlyList<int> vks, uint holdThresholdMs, bool otherKeySpoilsHold, Action? tapped, Action holdStarted, Action holdEnded, Action? cancelled)
+    private HoldBinding CreateBinding(IReadOnlyList<int> vks, uint holdThresholdMs, bool otherKeySpoilsHold, Action? tapped, Action holdStarted, Action holdEnded, Action? cancelled, bool deferShortcutBreak = false)
     {
         var tracker = new TriggerKeyTracker(vks, holdThresholdMs, IsKeyActuallyDown, otherKeySpoilsHold);
         if (tapped is not null)
@@ -119,10 +156,10 @@ internal sealed class KeyboardHook : IDisposable
             tracker.Tapped += tapped;
         }
 
-        var binding = new HoldBinding(tracker, vks.Count > 1 ? vks.FirstOrDefault(vk => !KeyNames.IsModifier(vk)) : 0, OnHoldTimerFor, deferShortcutBreak: otherKeySpoilsHold, holdThresholdMs, usesWinKey: vks.Any(vk => vk is VkLeftWin or VkRightWin));
+        var binding = new HoldBinding(tracker, vks.Count > 1 ? vks.FirstOrDefault(vk => !KeyNames.IsModifier(vk)) : 0, OnHoldTimerFor, deferShortcutBreak, holdThresholdMs, usesWinKey: vks.Any(vk => vk is VkLeftWin or VkRightWin)) { Keys = vks };
 
-        // The recording starts at once; for a binding that can also be an ordinary shortcut,
-        // Windows is kept from acting on it only after ShortcutBreakDelayMs (see HandleKeyDown).
+        // The recording starts at the hold; for the language switch, Windows is kept from acting
+        // on it only after ShortcutBreakDelayMs (see HandleKeyDown).
         tracker.HoldStarted += () =>
         {
             binding.HoldActive = true;
@@ -159,7 +196,7 @@ internal sealed class KeyboardHook : IDisposable
 
     /// <summary>The real key state, which the trackers cross-check before a stale flag could complete
     /// a false chord or swallow a double-tap.</summary>
-    private static bool IsKeyActuallyDown(int vk) => (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
+    private bool IsKeyActuallyDown(int vk) => _lifted.Holds(vk) || (NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
@@ -196,6 +233,7 @@ internal sealed class KeyboardHook : IDisposable
                     // Both always run: each binding must see every key.
                     bool swallowTrigger = HandleKeyDown(_trigger, normalizedVk, now);
                     bool swallowRewrite = HandleKeyDown(_rewrite, normalizedVk, now);
+                    _oldRewrite?.OnKeyDown(normalizedVk, now);
                     swallow = swallowTrigger || swallowRewrite;
                 }
                 else if (isUp)
@@ -203,12 +241,21 @@ internal sealed class KeyboardHook : IDisposable
                     _hotkeyTracker.OnKeyUp(normalizedVk);
                     bool swallowTrigger = HandleKeyUp(_trigger, normalizedVk, now);
                     bool swallowRewrite = HandleKeyUp(_rewrite, normalizedVk, now);
+                    _oldRewrite?.CheckHoldThreshold(now);
+                    _oldRewrite?.OnKeyUp(normalizedVk, now);
                     swallow = swallowTrigger || swallowRewrite;
                 }
 
+                // A lifted key's own events, or another key that puts the lifted ones back first (4.1 · 84).
+                swallow = _lifted.Swallows(normalizedVk, isDown, isUp) || swallow || (isDown && _lifted.PutBackBefore(data));
                 if (swallow)
                 {
                     return 1;
+                }
+
+                if (isDown)
+                {
+                    KeyTyped?.Invoke();
                 }
             }
         }
@@ -267,6 +314,11 @@ internal sealed class KeyboardHook : IDisposable
             return true;
         }
 
+        if (isDown)
+        {
+            EscapePassed?.Invoke();
+        }
+
         return false;
     }
 
@@ -294,8 +346,10 @@ internal sealed class KeyboardHook : IDisposable
                 _timerOwners[binding.Timer] = binding;
             }
 
-            // A Win key held for a hold must not open the Start menu when it comes up.
-            if (!binding.DeferShortcutBreak && (binding.TypedVk != 0 || binding.IsModifierOnlyCombination || binding.UsesWinKey))
+            // A Win key held for a hold must not open the Start menu when it comes up. A hold that
+            // waits for its threshold is broken when it begins (OnHoldTimerFor), so a shortcut
+            // pressed before then reaches Windows untouched.
+            if (!binding.DeferShortcutBreak && binding.HoldThresholdMs == 0 && binding.NeedsBreak)
             {
                 BreakShortcut();
             }
@@ -355,12 +409,18 @@ internal sealed class KeyboardHook : IDisposable
                 if (binding.Tracker.IsEngaged && binding.HoldActive)
                 {
                     BreakShortcut();
+                    LiftIfRewrite(binding);
                 }
 
                 return;
             }
 
             binding.Tracker.CheckHoldThreshold(Environment.TickCount64);
+            if (binding.HoldActive && binding.NeedsBreak)
+            {
+                BreakShortcut();
+                LiftIfRewrite(binding);
+            }
         }
     }
 
@@ -387,6 +447,16 @@ internal sealed class KeyboardHook : IDisposable
         }
     }
 
+    /// <summary>Once a Rewrite hold began and Windows was kept from acting on its keys: lifts them,
+    /// so the last Dictation can be selected while the user speaks (4.1 · 84).</summary>
+    private void LiftIfRewrite(HoldBinding binding)
+    {
+        if (ReferenceEquals(binding, _rewrite))
+        {
+            _lifted.Lift(binding.Keys, IsKeyActuallyDown);
+        }
+    }
+
     public void Dispose()
     {
         StopHoldTimers();
@@ -395,47 +465,5 @@ internal sealed class KeyboardHook : IDisposable
             NativeMethods.UnhookWindowsHookEx(_hookHandle);
             _hookHandle = IntPtr.Zero;
         }
-    }
-
-    /// <summary>One held key set (the Trigger Key, or the Rewrite key): its tracker, its hold
-    /// timer and the typed key of a combination. The timer callback is kept here so native code
-    /// never holds a collected delegate.</summary>
-    private sealed class HoldBinding
-    {
-        public HoldBinding(TriggerKeyTracker tracker, int typedVk, Win32.TimerProc timerProc, bool deferShortcutBreak, uint holdThresholdMs, bool usesWinKey)
-        {
-            HoldThresholdMs = holdThresholdMs;
-            UsesWinKey = usesWinKey;
-            Tracker = tracker;
-            TypedVk = typedVk;
-            TimerProc = timerProc;
-            DeferShortcutBreak = deferShortcutBreak;
-        }
-
-        public TriggerKeyTracker Tracker { get; }
-
-        /// <summary>How long the keys must stay down before the hold starts; 0 starts it at the press.</summary>
-        public uint HoldThresholdMs { get; }
-
-        public bool UsesWinKey { get; }
-
-        /// <summary>True from the hold's start until it ends or is cancelled.</summary>
-        public bool HoldActive { get; set; }
-
-        /// <summary>The combination's one non-modifier key (e.g. the Space of Ctrl+Space), or 0.
-        /// While the combination is held it is swallowed, so it never types into the focused app.</summary>
-        public int TypedVk { get; }
-
-        public Win32.TimerProc TimerProc { get; }
-
-        /// <summary>True when Windows is kept from acting on the held keys only once the hold begins,
-        /// not as soon as they are down.</summary>
-        public bool DeferShortcutBreak { get; }
-
-        public bool TypedDownSwallowed { get; set; }
-
-        public UIntPtr Timer { get; set; }
-
-        public bool IsModifierOnlyCombination => TypedVk == 0 && Tracker.IsMultiKey;
     }
 }

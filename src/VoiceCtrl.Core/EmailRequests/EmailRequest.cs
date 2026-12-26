@@ -15,9 +15,6 @@ public sealed partial record EmailRequest(string Words, string? Recipient)
 {
     /// <summary>The email app's Style, which sets the greeting, the sign-off and the register.</summary>
     public Style Style { get; init; } = Style.Formal;
-
-    /// <summary>The Style screen's "Your name", signed under the sign-off; empty signs no name.</summary>
-    public string YourName { get; init; } = string.Empty;
 }
 
 /// <summary>

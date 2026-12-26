@@ -8,6 +8,14 @@ namespace VoiceCtrl.Core.Dictation;
 public sealed partial class DictationController
 {
     /// <summary>
+    /// Setup's try (4.1 · 25) is open: offered each Dictation's text, as it would have been pasted.
+    /// Returning true takes it, so it isn't pasted, kept for Paste Again, saved to Dictations or
+    /// counted in the stats; false (Setup isn't in front) lets it paste as usual. Null the rest of
+    /// the time. Called on the controller's thread.
+    /// </summary>
+    public Func<string, bool>? Practice { get; set; }
+
+    /// <summary>
     /// Paste Again: pastes the latest Transcription, or <paramref name="text"/> when a Dictations
     /// row chose one. Never starts a Dictation, and is ignored while one is in progress, so its
     /// clipboard work can't collide with that Dictation's paste. The Overlay appears only if the

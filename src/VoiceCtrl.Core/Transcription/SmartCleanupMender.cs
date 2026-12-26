@@ -73,8 +73,27 @@ internal static partial class SmartCleanupMender
     private static string User(string text, string? unknown) =>
         SmartCleanupPrompt.User(text) + (unknown is null ? string.Empty : $"\nNot recognised: {unknown}");
 
+    /// <summary>The call for <paramref name="text"/>: only its sentences that hold a suspect (4.1 · 80).
+    /// The rest is read after the release for nothing: a sentence of known words gives no suspect away,
+    /// and reading the whole of a 20 s Dictation took ~1.5 s of a busy laptop's ~4 s (4.1 · 75).</summary>
     public static ModelRequest Request(string text, IReadOnlyList<string> unknownWords) =>
-        new(Rules, Examples, User(text, unknownWords.Count == 0 ? null : string.Join(", ", unknownWords)), MaxTokens: 40);
+        new(Rules, Examples, User(Excerpt(text, unknownWords), unknownWords.Count == 0 ? null : string.Join(", ", unknownWords)), MaxTokens: 40);
+
+    /// <summary>The sentences of <paramref name="text"/> holding one of <paramref name="unknownWords"/>,
+    /// in order; the whole text when there are none or every sentence holds one.</summary>
+    internal static string Excerpt(string text, IReadOnlyList<string> unknownWords)
+    {
+        if (unknownWords.Count == 0)
+        {
+            return text;
+        }
+
+        string[] sentences = SentenceBreak().Split(text.Trim());
+        string[] kept = sentences
+            .Where(sentence => WordPattern().Matches(sentence).Any(word => unknownWords.Contains(word.Value.ToLowerInvariant())))
+            .ToArray();
+        return kept.Length == 0 || kept.Length == sentences.Length ? text : string.Join(' ', kept);
+    }
 
     /// <summary>
     /// The words of <paramref name="text"/> the recogniser probably garbled, lower-cased and in order
@@ -139,7 +158,8 @@ internal static partial class SmartCleanupMender
         IReadOnlyCollection<string> protectedWords,
         List<WordMend>? applied = null)
     {
-        int words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        // Weighed against what the model read, which may be only the suspects' sentences.
+        int words = Excerpt(text, unknownWords).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         int allowed = Math.Clamp(words / WordsPerMend, MaxMendsFloor, MaxMendsCeiling);
         if (mends.Count == 0 || mends.Count > allowed)
         {
@@ -277,4 +297,7 @@ internal static partial class SmartCleanupMender
 
     [GeneratedRegex(@"[\p{L}']+")]
     private static partial Regex WordPattern();
+
+    [GeneratedRegex(@"(?<=[.!?])\s+|\s*\n\s*")]
+    private static partial Regex SentenceBreak();
 }

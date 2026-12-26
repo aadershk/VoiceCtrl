@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createBridge } from "../src/bridge/bridge";
 import { createMockHost } from "../src/bridge/mock";
 import type { MockHost } from "../src/bridge/mock";
@@ -15,7 +15,7 @@ const settle = async () => {
 
 async function openDictations(scenario: DictationsScenario = {}, talk = false): Promise<MockHost> {
   const host = createMockHost(
-    talk ? { status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: ["Left Ctrl", "Left Win"], provider: "Gemini" } } : {},
+    talk ? { status: { kind: "ready", hotkey: "Ctrl", paused: false, offlineFallback: false, talkKeys: ["Left Ctrl", "Left Win"], provider: "Gemini", usedUp: null } } : {},
   );
   installDictationsMock(host, scenario);
   const bridge = createBridge(host.transport);
@@ -43,7 +43,7 @@ describe("Dictations", () => {
   it("shows the latest as the hero, then the rest in day groups", async () => {
     await openDictations();
 
-    const hero = screen.getByRole("region", { name: "Latest Transcription" });
+    const hero = screen.getByRole("region", { name: "Latest Dictation" });
     expect(hero.textContent).toContain("into Outlook · 2 min ago");
     expect(screen.getByRole("heading", { name: "Today" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Yesterday" })).toBeTruthy();
@@ -56,7 +56,7 @@ describe("Dictations", () => {
   it("pastes the latest into the app used before the Hub, and says where", async () => {
     const host = await openDictations();
 
-    fireEvent.click(within(screen.getByRole("region", { name: "Latest Transcription" })).getByRole("button", { name: "Paste Again" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Latest Dictation" })).getByRole("button", { name: "Paste Again" }));
     await settle();
 
     expect(calls(host, "dictations.pasteAgain")).toEqual([{ id: null }]);
@@ -94,14 +94,14 @@ describe("Dictations", () => {
     const search = screen.getByRole("searchbox", { name: "Search Dictations" });
 
     fireEvent.change(search, { target: { value: "maya" } });
-    expect(screen.queryByRole("region", { name: "Latest Transcription" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Latest Dictation" })).toBeNull();
     expect(screen.getByText(/Hi Maya/)).toBeTruthy();
 
     fireEvent.change(search, { target: { value: "invoice" } });
     expect(screen.getByRole("heading", { name: "No Dictations match “invoice”" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    expect(screen.getByRole("region", { name: "Latest Transcription" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Latest Dictation" })).toBeTruthy();
   });
 
   it("clears all only after the dialog, then shows the first-run state", async () => {
@@ -112,7 +112,9 @@ describe("Dictations", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Clear all Dictations" }));
     await settle();
     const dialog = screen.getByRole("dialog", { name: "Clear all Dictations?" });
-    expect(dialog.textContent).toContain("This removes all 7 Dictations from this PC.");
+    expect(dialog.textContent).toContain(
+      "This removes all 7 Dictations from this PC and sets your words, time saved and speed back to zero.",
+    );
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Clear all" }));
     await settle();
@@ -120,6 +122,26 @@ describe("Dictations", () => {
 
     expect(calls(host, "dictations.clearAll")).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Your Dictations will show up here" })).toBeTruthy();
+    expect(screen.queryByText(/words dictated/)).toBeNull();
+  });
+
+  it("shows the stats strip under the subtitle, with the start date and speed against typing on hover (4.1 · 24)", async () => {
+    await openDictations();
+
+    const strip = screen.getByText(/words dictated/);
+    expect(strip.textContent).toBe("12,480 words dictated · 3 h 48 min saved vs typing · 148 words a minute");
+    expect(strip.getAttribute("title")).toMatch(/^Counted on this PC since /);
+    expect(within(strip).getByText(/words a minute/).getAttribute("title")).toBe("3.7x typing");
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search Dictations" }), { target: { value: "maya" } });
+    expect(screen.queryByText(/words dictated/)).toBeNull();
+  });
+
+  it("shows no stats strip before anything is counted", async () => {
+    await openDictations({ noStats: true });
+
+    expect(screen.getByRole("region", { name: "Latest Dictation" })).toBeTruthy();
+    expect(screen.queryByText(/words dictated/)).toBeNull();
   });
 
   it("copies all as text and says how many", async () => {
@@ -174,7 +196,7 @@ describe("Failed Dictations", () => {
 
     expect(screen.queryByRole("alert")).toBeNull();
     expect(toast().textContent).toContain("Transcribed. It's at the top, ready to paste.");
-    expect(screen.getByRole("region", { name: "Latest Transcription" }).textContent).toContain("export bug");
+    expect(screen.getByRole("region", { name: "Latest Dictation" }).textContent).toContain("export bug");
   });
 
   it("dismisses a failure and says the audio is gone", async () => {
@@ -201,11 +223,12 @@ describe("Keep Dictations", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Settings");
   });
 
-  it("first run with the Trigger Key on: teaches the hold first, the double-tap second", async () => {
+  it("first run with the Trigger Key on: teaches the hold, then hands-free", async () => {
     await openDictations({ dictations: "empty" }, true);
 
     expect(screen.getByText(/anywhere and speak, then let go/)).toBeTruthy();
-    expect(screen.getByText(/double-tap/).textContent).toMatch(/bring up the bar and click it/);
+    expect(screen.getByText(/anywhere and speak, then let go/).textContent).toContain("Tap the talk keys twice to talk hands-free");
+    expect(screen.queryByText(/double-tap/)).toBeNull();
   });
 
   it("first run: teaches the Hotkey, and a failure still shows above it", async () => {
@@ -217,28 +240,84 @@ describe("Keep Dictations", () => {
   });
 });
 
-describe("Dictations, Restore original", () => {
-  it("offers it on a Dictation Smart cleanup edited, and nowhere else", async () => {
+describe("Dictations, See what changed and Restore original", () => {
+  const hero = () => within(screen.getByRole("region", { name: "Latest Dictation" }));
+
+  it("offers the changes on a Dictation Smart cleanup edited, and nowhere else", async () => {
     await openDictations({ original: true });
 
-    // The Latest hero and the one older row.
-    expect(screen.getAllByRole("button", { name: "Restore original" })).toHaveLength(2);
+    // The Latest hero and the one older row, which also keeps its Restore original action.
+    expect(screen.getAllByRole("button", { name: "See what changed" })).toHaveLength(2);
+    expect(hero().queryByRole("button", { name: "Restore original" })).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Today" })).getByRole("button", { name: "Restore original" })).toBeTruthy();
   });
 
-  it("has no Restore original when Smart cleanup left everything alone", async () => {
+  it("offers nothing when Smart cleanup left everything alone", async () => {
     await openDictations();
 
+    expect(screen.queryByRole("button", { name: "See what changed" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Restore original" })).toBeNull();
   });
 
-  it("restores through the host and says what happened", async () => {
-    const host = await openDictations({ original: true });
+  it("opens the changes under the hero, before and after with the cut and new words marked, and closes them again", async () => {
+    await openDictations({ rewrite: true });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Restore original" })[0] as HTMLElement);
+    expect(screen.getByRole("region", { name: "Latest Dictation" }).textContent).toContain("Latest · Polish · into Outlook · 2 min ago");
+    fireEvent.click(hero().getByRole("button", { name: "See what changed" }));
+    await settle();
+
+    const card = screen.getByRole("region", { name: "What Polish changed" });
+    expect(card.textContent).toContain("3 cut, 2 changed");
+    expect([...card.querySelectorAll("del")].map((d) => d.textContent)).toEqual(["and I think", "some", "maybe"]);
+    expect([...card.querySelectorAll("ins")].map((d) => d.textContent)).toEqual([".", "Sections"]);
+    expect(hero().getByRole("button", { name: "See what changed" }).getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(hero().getByRole("button", { name: "See what changed" }));
+    await settle();
+    expect(screen.queryByRole("region", { name: "What Polish changed" })).toBeNull();
+  });
+
+  it("restores a rewrite's original from the card and says so plainly", async () => {
+    const host = await openDictations({ rewrite: true });
+
+    fireEvent.click(hero().getByRole("button", { name: "See what changed" }));
+    await settle();
+    fireEvent.click(within(screen.getByRole("region", { name: "What Polish changed" })).getByRole("button", { name: "Restore original" }));
     await settle();
 
     expect(calls(host, "dictations.restoreOriginal")).toEqual([{ id: "d-outlook" }]);
-    expect(toast().textContent).toContain("Original restored");
-    expect(screen.getAllByRole("button", { name: "Restore original" })).toHaveLength(1);
+    expect(toast().textContent).toBe("Original restored.");
+    expect(screen.queryByRole("region", { name: "What Polish changed" })).toBeNull();
+    expect(hero().getByText(/I think sections two and three/)).toBeTruthy();
+  });
+
+  it("opens a row's changes from its meta line, titled for Smart cleanup, and restores with today's words", async () => {
+    const host = await openDictations({ original: true });
+    const today = within(screen.getByRole("region", { name: "Today" }));
+
+    fireEvent.click(today.getByRole("button", { name: "See what changed" }));
+    await settle();
+    const card = screen.getByRole("region", { name: "What Smart cleanup changed" });
+    fireEvent.click(within(card).getByRole("button", { name: "Restore original" }));
+    await settle();
+
+    expect(calls(host, "dictations.restoreOriginal")).toEqual([{ id: "d-notion" }]);
+    expect(toast().textContent).toContain("Original restored. This is what you said, before Smart cleanup.");
+  });
+
+  it("opens the changes when the pill's See what changed lands on the Dictation", async () => {
+    const host = await openDictations({ rewrite: true });
+    // jsdom has no scrolling; the screen asks for it only where it exists.
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    onTestFinished(() => void delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView);
+
+    act(() => host.emit("hub.show", { screen: "dictations", row: "d-outlook" }));
+    await settle();
+    await settle();
+
+    const card = screen.getByRole("region", { name: "What Polish changed" });
+    expect(card.id).toBe("find-d-outlook");
+    expect(scrolled).toHaveBeenCalled();
   });
 });

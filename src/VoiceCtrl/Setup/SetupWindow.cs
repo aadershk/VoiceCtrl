@@ -3,9 +3,11 @@ using System.Net.Http;
 using System.Windows.Forms;
 using VoiceCtrl.Core.Bridge;
 using VoiceCtrl.Core.Config;
+using VoiceCtrl.Core.Interop;
 using VoiceCtrl.Core.Online;
 using VoiceCtrl.Core.Setup;
 using VoiceCtrl.Core.Transcription;
+using VoiceCtrl.Dictation;
 using VoiceCtrl.Web;
 
 namespace VoiceCtrl.Setup;
@@ -25,25 +27,31 @@ internal sealed class SetupWindow : IDisposable
     private readonly HttpClient _downloadClient = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly ModelDownload _download;
     private readonly Action _onFinish;
+    private readonly DictationHost _dictation;
     private bool _finished;
     private bool _quitting;
 
     /// <param name="onFinish">Told how the user chose to listen once Setup is saved; the host starts
     /// the Smart cleanup download for Offline from it.</param>
+    /// <param name="dictation">The engine, whose Dictations go to the try's box while it is on screen.</param>
     public SetupWindow(
-        WebViewRuntime runtime, SettingsStore settings, SecretsStore secrets, Action<BridgeDispatcher> registerAppCommands, Action onFinish)
+        WebViewRuntime runtime, SettingsStore settings, SecretsStore secrets, Action<BridgeDispatcher> registerAppCommands, Action onFinish,
+        DictationHost dictation)
     {
         _settings = settings;
         _secrets = secrets;
         _onFinish = onFinish;
+        _dictation = dictation;
 
+        // 4.1's English model. A 4.0 install seeing Setup again already has 4.0's, which counts as
+        // done: Settings offers the new one, and nothing is switched by itself (4.1 · 35).
         string modelDirectory = LocalModelDownloader.DefaultModelDirectory;
         var clock = Stopwatch.StartNew();
         _download = new ModelDownload(
             (progress, cancellationToken) => LocalModelDownloader.DownloadAllAsync(modelDirectory, _downloadClient, progress, cancellationToken),
-            () => LocalModelDownloader.IsFullyDownloaded(modelDirectory),
+            () => LocalModelDownloader.HasEnglishModel(UserDataPaths.Models),
             () => LocalModelDownloader.BytesOnDisk(modelDirectory),
-            LocalModelDownloader.ApproxTotalBytes,
+            OfflineModels.English.ApproxBytes,
             () => clock.Elapsed);
 
         _form = new SurfaceForm(runtime, SurfacePage.Setup, dispatcher =>
@@ -102,10 +110,16 @@ internal sealed class SetupWindow : IDisposable
 
     private void RegisterSetupCommands(BridgeDispatcher dispatcher)
     {
-        dispatcher.Handle<GetSetupState, SetupSnapshot>(_ => Task.FromResult(new SetupSnapshot(
-            _settings.Current.Dictation.Hotkeys.HotkeyKey,
-            _settings.Current.App.StartWithWindows,
-            _download.Status)));
+        dispatcher.Handle<GetSetupState, SetupSnapshot>(_ =>
+        {
+            return Task.FromResult(new SetupSnapshot(
+                _settings.Current.Dictation.Hotkeys.HotkeyKey,
+                _settings.Current.App.StartWithWindows,
+                _download.Status,
+                SmartCleanupPacks.Standard.ApproxBytes,
+                SetupFlow.CleanedSeconds(PcProfile.Current.PhysicalCores),
+                SetupFlow.SuggestsOnline(PcProfile.Current.PhysicalCores)));
+        });
 
         dispatcher.Handle<CheckKey, KeyCheckResult>(async args =>
         {
@@ -152,16 +166,17 @@ internal sealed class SetupWindow : IDisposable
 
         dispatcher.Handle<FinishSetup>(args =>
         {
-            if (!Enum.IsDefined(args.Listening) || !Enum.IsDefined(args.Provider) || args.ApiKey?.Length > MaxKeyLength ||
-                args.BaseUrl?.Length > 300 || args.Model?.Length > 120)
+            OtherProviderSettings? other = CheckedOther(args.Listening, args.ApiKey, args.Provider, args.BaseUrl, args.Model);
+            if (args.Level is not null && !CleanupLevels.IsValid(args.Level))
             {
-                throw new BridgeCommandException("bad_args", "Unknown choice or an overlong key.");
+                throw new BridgeCommandException("bad_args", "Unknown cleanup level.");
             }
 
-            OtherProviderSettings? other = args.Provider == OnlineProvider.Other
-                ? new OtherProviderSettings(args.BaseUrl?.Trim().TrimEnd('/') ?? "", args.Model?.Trim() ?? "", _otherAudio)
-                : null;
-            SetupFlow.Finish(_settings, _secrets, new SetupChoices(args.Listening, args.ApiKey, args.StartWithWindows, args.SmartCleanup, args.Provider, other));
+            _dictation.Controller.Practice = null;
+            SetupFlow.Finish(
+                _settings, _secrets,
+                new SetupChoices(args.Listening, args.ApiKey, args.StartWithWindows, args.SmartCleanup, args.Provider, other, args.Level,
+                    SetupFlow.SuggestsOnline(PcProfile.Current.PhysicalCores)));
             _finished = true;
             _onFinish();
 
@@ -169,11 +184,60 @@ internal sealed class SetupWindow : IDisposable
             _form.BeginInvoke(_form.Close);
             return Task.CompletedTask;
         });
+
+        // The try (4.1 · 25): a real Dictation with the user's own key, shown in Setup's box.
+        dispatcher.Handle<StartTry>(args =>
+        {
+            OtherProviderSettings? other = CheckedOther(args.Listening, args.ApiKey, args.Provider, args.BaseUrl, args.Model);
+            SetupFlow.ApplyListening(
+                _settings, _secrets, new SetupChoices(args.Listening, args.ApiKey, _settings.Current.App.StartWithWindows, Provider: args.Provider, Other: other));
+            // Only while Setup is in front: a Dictation made in another app meanwhile pastes there as
+            // usual instead of vanishing into Setup's box (seen in the 4.1 · 25 sandbox run).
+            // shortcut: checked when the text is ready, not where the Dictation started; a try begun in
+            // Setup and finished in another app pastes as usual.
+            IntPtr setupWindow = _form.Handle;
+            _dictation.Controller.Practice = text =>
+            {
+                if (NativeMethods.GetForegroundWindow() != setupWindow)
+                {
+                    return false;
+                }
+
+                _form.BeginInvoke(() => _form.Post(new SetupTried(text)));
+                return true;
+            };
+
+            // The model loads now, while the mic test runs, so the first try isn't the slow one.
+            _dictation.Prewarm();
+            return Task.CompletedTask;
+        });
+
+        dispatcher.Handle<StopTry>(_ =>
+        {
+            _dictation.Controller.Practice = null;
+            return Task.CompletedTask;
+        });
+    }
+
+    /// <summary>Refuses an unknown choice or overlong values, and builds Other's settings when Other
+    /// was picked, with what the last key check found its model hears.</summary>
+    private OtherProviderSettings? CheckedOther(SetupListening listening, string? apiKey, OnlineProvider provider, string? baseUrl, string? model)
+    {
+        if (!Enum.IsDefined(listening) || !Enum.IsDefined(provider) || apiKey?.Length > MaxKeyLength ||
+            baseUrl?.Length > 300 || model?.Length > 120)
+        {
+            throw new BridgeCommandException("bad_args", "Unknown choice or an overlong key.");
+        }
+
+        return provider == OnlineProvider.Other
+            ? new OtherProviderSettings(baseUrl?.Trim().TrimEnd('/') ?? "", model?.Trim() ?? "", _otherAudio)
+            : null;
     }
 
     private void OnFormClosed(object? sender, FormClosedEventArgs e)
     {
         _download.Stop();
+        _dictation.Controller.Practice = null;
         if (_quitting)
         {
             return;

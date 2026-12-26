@@ -25,6 +25,14 @@ public class PasteLayoutTests
     }
 
     [Fact]
+    public void AnEmailAddress_IsLowerCase()
+    {
+        Assert.Equal(
+            "You can reach me on 0612345678 or email me at sara.jones@gmail.com.",
+            PasteLayout.Finish("You can reach me on 0612345678 or email me at Sara.Jones@Gmail.com.", Other));
+    }
+
+    [Fact]
     public void MoreThanOneBlankLine_IsOneBlankLine()
     {
         Assert.Equal("One.\n\nTwo.", PasteLayout.Finish("One.\n\n\n\nTwo.", Other));
@@ -46,6 +54,45 @@ public class PasteLayoutTests
             PasteLayout.Finish("I need you to refactor the user service. It should:\n- Use the repository pattern\n- Add tests", Other));
     }
 
+    // 4.1 · 69: Flash-Lite bullets an ordinal list and keeps the ordinals.
+    [Fact]
+    public void BulletedOrdinalsWithTheirCommas_AreANumberedList()
+    {
+        Assert.Equal(
+            "Can you do three things for me?\n1. Update the pricing page\n2. Fix the broken link\n3. Send the report",
+            PasteLayout.Finish("Can you do three things for me?\n- First, update the pricing page.\n- Second, fix the broken link.\n- Third, send the report.", Other));
+    }
+
+    [Fact]
+    public void SpokenBulletsWithOrdinalWords_StayBullets()
+    {
+        Assert.Equal("- First item\n- Second item", PasteLayout.Finish("- First item\n- Second item", Other));
+    }
+
+    [Theory]
+    [InlineData("I need help.\nIt is late.", "I need help. It is late.")]
+    [InlineData("A quick update.\n\nThe build is done.", "A quick update. The build is done.")]
+    public void FlashLitesShortText_IsOneBlock(string text, string expected)
+    {
+        Assert.Equal(expected, PasteLayout.ShortTextAsOneBlock(text, text, Other, Ordinary));
+    }
+
+    [Fact]
+    public void FlashLitesShortText_KeepsABreakTheSpeakerAskedFor_AndAChatsOwnLayout()
+    {
+        Assert.Equal("Milk.\nEggs.", PasteLayout.ShortTextAsOneBlock("Milk.\nEggs.", "Milk new line eggs", Other, Ordinary));
+        Assert.Equal("Hi.\n\nThe build is done.", PasteLayout.ShortTextAsOneBlock("Hi.\n\nThe build is done.", "Hi. The build is done.", WorkChat, Ordinary));
+        Assert.Equal("Hi.\n\nThe build is done.", PasteLayout.ShortTextAsOneBlock("Hi.\n\nThe build is done.", "Hi. The build is done.", Document, Ordinary));
+    }
+
+    [Fact]
+    public void FlashLitesLongText_KeepsItsParagraphs()
+    {
+        string paragraph = string.Join(' ', Enumerable.Repeat("This is a long sentence of eight words.", 5));
+        string text = paragraph + "\n\n" + paragraph;
+        Assert.Equal(text, PasteLayout.ShortTextAsOneBlock(text, text, Other, Ordinary));
+    }
+
     // ---- A list the speaker spelled out is a list, whichever engine ran and whatever it did
 
     [Theory]
@@ -61,6 +108,52 @@ public class PasteLayoutTests
     [InlineData(
         "Can you do two things:\nfirst, update the pricing page\nsecond, send the report",
         "Can you do two things:\n1. Update the pricing page\n2. Send the report")]
+    // Ticket 20: numbers set off by a comma, as people say them in a chat.
+    [InlineData(
+        "Three things to sort out: one, buy a cake. Two, pick up the flowers. Three, get there by noon.",
+        "Three things to sort out:\n1. Buy a cake\n2. Pick up the flowers\n3. Get there by noon")]
+    [InlineData(
+        "Here's the agenda for Thursday. One, review the blockers. Two, assign the new tickets. Three, plan the demo.",
+        "Here's the agenda for Thursday:\n1. Review the blockers\n2. Assign the new tickets\n3. Plan the demo")]
+    [InlineData(
+        "Two options for the offsite, one, Lisbon in May, two, Berlin in June.",
+        "Two options for the offsite:\n1. Lisbon in May\n2. Berlin in June")]
+    [InlineData(
+        "Can you grab a few things on the way home? One, milk. Two, eggs. And three, some bread.",
+        "Can you grab a few things on the way home?\n1. Milk\n2. Eggs\n3. Some bread")]
+    [InlineData(
+        "Here's the plan:\none, book the hotel\ntwo, renew my passport",
+        "Here's the plan:\n1. Book the hotel\n2. Renew my passport")]
+    [InlineData(
+        "Three things for my trip, one book the hotel, two renew my passport, three buy a charger.",
+        "Three things for my trip:\n1. Book the hotel\n2. Renew my passport\n3. Buy a charger")]
+    // Gemini's digits, kept in the sentence.
+    [InlineData(
+        "Three things for the weekend: 1. Buy a cake. 2. Pick up the flowers. 3. Call Grandma",
+        "Three things for the weekend:\n1. Buy a cake\n2. Pick up the flowers\n3. Call Grandma")]
+    [InlineData(
+        "Two options for the off-site: 1, Lisbon in May; 2, Berlin in June",
+        "Two options for the off-site:\n1. Lisbon in May\n2. Berlin in June")]
+    [InlineData(
+        "Can you grab a few things on the way home? 1. Milk 2. Eggs 3. Some bread",
+        "Can you grab a few things on the way home?\n1. Milk\n2. Eggs\n3. Some bread")]
+    // 4.1 · 40: the speech model's digits, with no mark before the first.
+    [InlineData(
+        "Notes for the review 1. Check the budget numbers 2. Send the slides to Priya 3. Book the room for Friday.",
+        "Notes for the review:\n1. Check the budget numbers\n2. Send the slides to Priya\n3. Book the room for Friday")]
+    // 4.1 · 63: three in a row without their commas (owner: always a list), or "first" run on from the lead-in.
+    [InlineData(
+        "Here is the agenda for Monday: one budget review, two hiring plans, three the office move.",
+        "Here is the agenda for Monday:\n1. Budget review\n2. Hiring plans\n3. The office move")]
+    [InlineData(
+        "We need one projector, two laptops and three chairs.",
+        "We need:\n1. Projector\n2. Laptops\n3. Chairs")]
+    [InlineData(
+        "The next steps are first update the pricing page, second send the contract to legal and third book a demo with the Salesforce team.",
+        "The next steps are:\n1. Update the pricing page\n2. Send the contract to legal\n3. Book a demo with the Salesforce team")]
+    [InlineData(
+        "I want to first check the logs, second restart the server and third call Sam.",
+        "I want to:\n1. Check the logs\n2. Restart the server\n3. Call Sam")]
     public void ASpokenList_IsANumberedList(string text, string expected)
     {
         Assert.Equal(expected, PasteLayout.Finish(text, Other));
@@ -71,9 +164,81 @@ public class PasteLayoutTests
     [InlineData("First come, first served.")]
     [InlineData("Revenue grew in the first and second quarter.")]
     [InlineData("First of all, the second draft is better.")]
-    public void FirstAndSecondAsOrdinaryWords_AreLeftAlone(string text)
+    [InlineData("One, two, three, go! Race you to the car.")]
+    [InlineData("Can you book a table for one, two if Sam comes along?")]
+    [InlineData("We need two, maybe three more people on the queue.")]
+    [InlineData("Only one, two at most, of the tests failed.")]
+    [InlineData("Three things for my trip, one book the hotel, two renew my passport.")]
+    [InlineData("I have two things to say, one is that the build failed and two is that nobody noticed.")]
+    [InlineData("I bought one book and two pens.")]
+    [InlineData("Read section 1. Then read section 2. Both are short.")]
+    [InlineData("We came in at number 1. They came in at number 2. Nobody else finished.")]
+    [InlineData("We land on December 1, 2026 at 10:30.")]
+    [InlineData("The rooms are 1, 2 and 3.")]
+    [InlineData("It costs $5. 2 people are coming.")]
+    // 4.1 · 63: a "first" or "one" mid-clause needs two more, and none after "the", "at" or "in".
+    [InlineData("At one point, two people walked in and three dogs barked.")]
+    [InlineData("We met in one week, two days and three hours.")]
+    [InlineData("Revenue grew in the first, second and third quarter.")]
+    [InlineData("She finished first, second and third in the three races.")]
+    [InlineData("We first met in May, second time was June.")]
+    public void OrdinalsAndNumbersAsOrdinaryWords_AreLeftAlone(string text)
     {
         Assert.Equal(text, PasteLayout.Finish(text, Other));
+    }
+
+    // ---- "like" and "you know" as fillers go (ticket 20), except word for word and Light
+
+    [Theory]
+    [InlineData("Did you see the news? It's, like, so sad.", "Did you see the news? It's so sad.")]
+    [InlineData("Like, I just tried the new ramen place.", "I just tried the new ramen place.")]
+    [InlineData("The broth was amazing. Like, you have to come.", "The broth was amazing. You have to come.")]
+    [InlineData("You know, I think we should push the launch.", "I think we should push the launch.")]
+    [InlineData("Could you bring it on Friday, you know, when we meet for lunch?", "Could you bring it on Friday, when we meet for lunch?")]
+    [InlineData("We land at 10pm so, like, pack light.", "We land at 10pm so pack light.")]
+    [InlineData("The movie was, like, really good but, you know, way too long.", "The movie was really good but way too long.")]
+    [InlineData("It was, like, you know, amazing.", "It was amazing.")]
+    [InlineData("Hey Sam, like, what time are we starting?", "Hey Sam, what time are we starting?")]
+    [InlineData("The thing is, you know, it's broken.", "The thing is, it's broken.")]
+    [InlineData("The deploy went fine, you know. We just need to watch it.", "The deploy went fine. We just need to watch it.")]
+    [InlineData("I'll be there in like five minutes.", "I'll be there in five minutes.")]
+    [InlineData("It took like an hour to get through security.", "It took an hour to get through security.")]
+    [InlineData("I waited for like 20 minutes.", "I waited for 20 minutes.")]
+    [InlineData("So, like, we should probably call the vendor.", "We should probably call the vendor.")]
+    [InlineData("It's like so sad they're closing it.", "It's so sad they're closing it.")]
+    [InlineData("The contract is like almost ready.", "The contract is almost ready.")]
+    [InlineData("We land at 10 PM, so like, pack light.", "We land at 10 PM, so pack light.")]
+    [InlineData("I restarted it and you know, it worked.", "I restarted it and it worked.")]
+    public void AFillerLikeOrYouKnow_IsDropped(string text, string expected)
+    {
+        Assert.Equal(expected, PasteLayout.Finish(text, Other, Ordinary));
+    }
+
+    [Theory]
+    [InlineData("I really like the new kitchen, it looks so clean.")]
+    [InlineData("Bring some snacks, like chips and dip, for the drive.")]
+    [InlineData("It looks like the build failed again.")]
+    [InlineData("Do you know when the client call is?")]
+    [InlineData("You know what, let's just order pizza.")]
+    [InlineData("I'd like two coffees and a croissant.")]
+    [InlineData("It feels like five years since we last met.")]
+    [InlineData("Like I said, the build is fine.")]
+    [InlineData("It's someone you know.")]
+    [InlineData("Is it ready, you know?")]
+    [InlineData("Likewise, the second draft is better.")]
+    [InlineData("It's like so many other apps we tried.")]
+    public void LikeAndYouKnowAsWords_StayPut(string text)
+    {
+        Assert.Equal(text, PasteLayout.Finish(text, Other, Ordinary));
+    }
+
+    [Theory]
+    [InlineData(CleanupLevels.Verbatim)]
+    [InlineData(CleanupLevels.Light)]
+    public void WordForWordAndLight_KeepLikeAndYouKnow(string level)
+    {
+        const string text = "It's, like, so sad. I'll be there in like five minutes, you know.";
+        Assert.Equal(text, PasteLayout.Finish(text, Other with { CleanupLevel = level }, Ordinary));
     }
 
     // ---- An opening filler goes, except word for word
@@ -206,6 +371,17 @@ public class PasteLayoutTests
         Assert.Equal(
             "The build is done. Before Friday, can you do two things:\n1. Update the page\n2. Send the report",
             PasteLayout.Finish("The build is done.\nBefore Friday, can you do two things:\n1. Update the page.\n2. Send the report.", Chat));
+
+        // 4.1 · 40, the first-time walkthrough: a short work-chat list skips the model, so the speech
+        // model's own digits are laid out in code.
+        Assert.Equal(
+            "Notes for the review:\n1. Check the budget numbers\n2. Send the slides to Priya\n3. Book the room for Friday",
+            PasteLayout.Finish("Notes for the review 1. Check the budget numbers 2. Send the slides to Priya 3. Book the room for Friday.", WorkChat));
+
+        // 4.1 · 86: a work chat's sign-off after a list is its own paragraph, whatever the model did.
+        Assert.Equal(
+            "Before Friday, can you do two things:\n1. Update the page\n2. Send the report\n\nThanks, Alex",
+            PasteLayout.Finish("Before Friday, can you do two things:\n1. Update the page\n2. Send the report\nThanks, Alex", WorkChat));
     }
 
     // ---- Documents

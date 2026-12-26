@@ -38,6 +38,24 @@ const row = (id: string) => {
 
 const GOOD_KEY = "AIzaSyD-1234567890abcdefghijklmnop9z8y";
 
+/** Opens How polished's menu: one item per level. */
+async function levelMenu(current = "Clean"): Promise<HTMLElement[]> {
+  fireEvent.click(row("default-cleanup").getByRole("button", { name: `How polished: ${current}` }));
+  await settle();
+  return row("default-cleanup").getAllByRole("menuitem");
+}
+
+const levelName = (item: HTMLElement) => item.querySelector("b")?.textContent;
+
+async function pickLevel(label: string, current = "Clean") {
+  const item = (await levelMenu(current)).find((i) => levelName(i) === label);
+  if (!item) throw new Error(`No level ${label}`);
+  fireEvent.click(item);
+  await settle();
+}
+
+const levelCalls = (host: MockHost) => host.calls.filter((c) => c.name === "settings.setDefaultCleanup").map((c) => c.args);
+
 async function type(label: string | RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
   await settle();
@@ -66,33 +84,182 @@ describe("Settings, Mode", () => {
   });
 });
 
-describe("Settings, Default cleanup", () => {
-  it("offers the four levels by their friendly names, Standard first chosen", async () => {
-    await openSettings();
+describe("Settings, How polished", () => {
+  it("lists the four levels with what each does and its wait on this PC, Clean chosen", async () => {
+    await openSettings({ smart: { installed: true } });
 
-    const labels = row("default-cleanup").getAllByRole("radio").map((r) => r.textContent);
-    expect(labels).toEqual(["Word for word", "Light", "Standard", "Thorough"]);
-    expect(row("default-cleanup").getByRole("radio", { name: "Standard" }).getAttribute("aria-checked")).toBe("true");
+    const items = await levelMenu();
+    expect(items.map(levelName)).toEqual(["As said", "Light", "Clean", "Polished"]);
+    expect(items[2]?.getAttribute("aria-current")).toBe("true");
+    expect(items[0]?.textContent).toContain("Every word, “um”s and all · about 1 s");
+    expect(items[1]?.textContent).toContain("Takes out the “um”s · about 1 s, or about 4 s when it tidies");
+    expect(items[3]?.textContent).toContain("Also tightens wordy sentences · about 4 s every time");
   });
 
   it("saves the stored name of the level, not its label", async () => {
-    const host = await openSettings();
+    const host = await openSettings({ smart: { installed: true } });
 
-    fireEvent.click(row("default-cleanup").getByRole("radio", { name: "Word for word" }));
-    await settle();
-    fireEvent.click(row("default-cleanup").getByRole("radio", { name: "Thorough" }));
-    await settle();
+    await pickLevel("As said");
+    await pickLevel("Polished", "As said");
 
-    expect(host.calls.filter((c) => c.name === "settings.setDefaultCleanup").map((c) => c.args)).toEqual([
-      { level: "verbatim" },
-      { level: "aggressive" },
+    expect(levelCalls(host)).toEqual([
+      { level: "verbatim", download: false },
+      { level: "aggressive", download: false },
     ]);
-    expect(row("default-cleanup").getByRole("radio", { name: "Thorough" }).getAttribute("aria-checked")).toBe("true");
+    expect(row("default-cleanup").getByRole("button", { name: "How polished: Polished" })).toBeTruthy();
   });
 
-  it("shows a level nobody wrote as Standard", async () => {
+  it("shows a level nobody wrote as Clean", async () => {
     await openSettings({ cleanup: "hand-edited" });
-    expect(row("default-cleanup").getByRole("radio", { name: "Standard" }).getAttribute("aria-checked")).toBe("true");
+    expect(row("default-cleanup").getByRole("button", { name: "How polished: Clean" })).toBeTruthy();
+  });
+
+  it("asks for the download before a level that tidies with no model here, and Cancel changes nothing", async () => {
+    const host = await openSettings();
+
+    await pickLevel("Polished");
+    const dialog = screen.getByRole("dialog", { name: "Download the cleanup model?" });
+    expect(dialog.textContent).toContain("It's a one-time download of 2.9 GB");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await settle();
+
+    expect(levelCalls(host)).toEqual([]);
+    expect(row("default-cleanup").getByRole("button", { name: "How polished: Clean" })).toBeTruthy();
+  });
+
+  it("downloads once agreed, shows its progress with Cancel, then says it tidies here", async () => {
+    const host = await openSettings({ stepMs: 30 });
+
+    await pickLevel("Polished");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Download the cleanup model?" })).getByRole("button", { name: "Download · 2.9 GB" }));
+    await settle();
+    await settle();
+
+    expect(levelCalls(host)).toEqual([{ level: "aggressive", download: true }]);
+    expect(row("default-cleanup").getByText(/^Downloading the cleanup model · /)).toBeTruthy();
+    expect(row("default-cleanup").getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    await wait(600);
+    await settle();
+    expect(screen.getByText("The cleanup model is ready. Offline now tidies your words.")).toBeTruthy();
+    expect(row("default-cleanup").getByText("Tidied by the cleanup model on this PC.")).toBeTruthy();
+  });
+
+  it("leaves the waits and the download out in Online, which does the tidying", async () => {
+    const host = await openSettings({ mode: "online", key: "works" });
+
+    expect(row("default-cleanup").getByText("Online does the tidying, so every level takes about the same time.")).toBeTruthy();
+    const items = await levelMenu();
+    expect(items[3]?.textContent).not.toContain("about");
+    fireEvent.click(items[3] as HTMLElement);
+    await settle();
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(levelCalls(host)).toEqual([{ level: "aggressive", download: false }]);
+  });
+});
+
+describe("Settings, How polished's line", () => {
+  it("says the model isn't downloaded, and Download fetches it", async () => {
+    const host = await openSettings();
+
+    expect(row("default-cleanup").getByText("The cleanup model isn't downloaded, so Offline keeps your words as you said them.")).toBeTruthy();
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Download · 2.9 GB" }));
+    await settle();
+
+    expect(host.calls.find((c) => c.name === "settings.setSmartCleanup")?.args).toEqual({ on: true });
+  });
+
+  it("keeps cleanup off from a settings file that turned it off, and offers Turn on", async () => {
+    const host = await openSettings({ smart: { on: false, installed: true } });
+
+    expect(row("default-cleanup").getByText("Cleanup is off, so Offline keeps your words as you said them.")).toBeTruthy();
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Turn on" }));
+    await settle();
+
+    expect(host.calls.find((c) => c.name === "settings.setSmartCleanup")?.args).toEqual({ on: true });
+  });
+
+  it("says for good when long Dictations get the lighter cleanup on this PC", async () => {
+    await openSettings({ smart: { installed: true, lighterLong: true } });
+
+    expect(row("default-cleanup").getByText(/The end of a long Dictation can get a lighter cleanup on this PC, so it still pastes in seconds\./)).toBeTruthy();
+  });
+
+  it("names no model and offers no choice (4.1 · 79)", async () => {
+    await openSettings({ smart: { installed: true } });
+
+    expect(row("default-cleanup").getByText("Tidied by the cleanup model on this PC.")).toBeTruthy();
+    expect(row("default-cleanup").queryByText(/Better|Standard/)).toBeNull();
+  });
+
+  it("while Better still cleans, shows Standard's download and no ready toast on Cancel (4.1 · 79)", async () => {
+    const host = await openSettings({ smart: { installed: true, retired: true, download: { fraction: 0.4 } }, stepMs: 1000 });
+
+    expect(row("default-cleanup").getByText(/^Downloading the cleanup model · /)).toBeTruthy();
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Cancel" }));
+    await settle();
+
+    expect(host.calls.some((c) => c.name === "settings.cancelSmartCleanup")).toBe(true);
+    expect(screen.queryByText("The cleanup model is ready. Offline now tidies your words.")).toBeNull();
+  });
+
+  it("Cancel stops the download", async () => {
+    const host = await openSettings({ smart: { installed: false, download: { fraction: 0.4 } }, stepMs: 1000 });
+
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Cancel" }));
+    await settle();
+
+    expect(host.calls.some((c) => c.name === "settings.cancelSmartCleanup")).toBe(true);
+  });
+
+  it("says a stopped download stopped, and Try again resumes it", async () => {
+    const host = await openSettings({ smart: { installed: false, download: { fraction: 0.3, failed: true } }, stepMs: 1000 });
+
+    expect(row("default-cleanup").getByText("The cleanup model's download stopped. Check your internet connection.")).toBeTruthy();
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Try again" }));
+    await settle();
+
+    expect(host.calls.some((c) => c.name === "settings.retrySmartCleanup")).toBe(true);
+  });
+
+  it("at As said offers to remove the model, asking first", async () => {
+    const host = await openSettings({ cleanup: "verbatim", smart: { installed: true } });
+
+    expect(row("default-cleanup").getByText("Every word stays as you said it, so no cleanup model runs.")).toBeTruthy();
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Remove the model · frees 2.9 GB" }));
+    await settle();
+    expect(host.calls.some((c) => c.name === "settings.removeSmartCleanup")).toBe(false);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Remove the cleanup model?" })).getByRole("button", { name: "Remove" }));
+    await settle();
+    await settle();
+
+    expect(host.calls.some((c) => c.name === "settings.removeSmartCleanup")).toBe(true);
+    expect(screen.getByText("Cleanup model removed")).toBeTruthy();
+    expect(row("default-cleanup").queryByRole("button", { name: /^Remove the model/ })).toBeNull();
+  });
+});
+
+describe("Settings, Online rows in Offline mode", () => {
+  it("hides the provider and key rows in Offline, and shows them again in Auto", async () => {
+    await openSettings({ mode: "offline" });
+
+    expect(screen.queryByText("Online provider")).toBeNull();
+    expect(screen.queryByText("Gemini API key")).toBeNull();
+    // Quick Find can still land on them: on the Mode row, which says what turns them on.
+    expect(document.getElementById(rowDomId("api-key"))?.className).toBe("hub-row-anchor");
+
+    const quickFind = screen.getByRole("combobox", { name: "Quick Find" });
+    fireEvent.focus(quickFind);
+    fireEvent.change(quickFind, { target: { value: "api key" } });
+    fireEvent.keyDown(quickFind, { key: "Enter" });
+    await settle();
+    expect(document.getElementById(rowDomId("mode"))?.classList.contains("vc-setting-flash")).toBe(true);
+
+    fireEvent.click(row("mode").getByRole("radio", { name: "Auto" }));
+    await settle();
+    expect(row("online-provider").getByRole("radio", { name: "Gemini" })).toBeTruthy();
+    expect(row("api-key").getByText("Gemini API key")).toBeTruthy();
   });
 });
 
@@ -237,6 +404,57 @@ describe("Settings, Gemini API key", () => {
   });
 });
 
+describe("Settings, Model (4.1 · 83)", () => {
+  const openModels = async () => {
+    fireEvent.click(row("online-model").getByRole("button", { name: "Model: Flash-Lite" }));
+    await settle();
+    return row("online-model").getAllByRole("menuitem");
+  };
+
+  it("lists the tested models with a month's cost, then newer ones marked Not tested", async () => {
+    await openSettings({ key: "works" });
+
+    const items = (await openModels()).map((item) => item.textContent);
+
+    expect(items).toEqual([
+      "Flash-LiteRecommended · ~$1/mo",
+      "3.6 Flash~$2/mo",
+      "Gemini 3.7 Flash PreviewNewer · Not tested",
+      "Custom model…",
+    ]);
+  });
+
+  it("saves a picked model", async () => {
+    const host = await openSettings({ key: "works" });
+
+    fireEvent.click((await openModels())[1]!);
+    await settle();
+
+    expect(host.calls.filter((c) => c.name === "settings.pickModel").map((c) => c.args)).toEqual([{ model: "gemini-3.6-flash" }]);
+    expect(row("online-model").getByRole("button", { name: "Model: 3.6 Flash" })).toBeTruthy();
+  });
+
+  it("checks a custom model, and says when it can't hear audio", async () => {
+    await openSettings({ key: "works" });
+
+    fireEvent.click((await openModels()).at(-1)!);
+    await settle();
+    await type("Custom model", "gemini-text-only");
+    fireEvent.click(row("online-model").getByRole("button", { name: "Check and save" }));
+    await settle();
+
+    expect(screen.getByText("That model can't hear audio. Pick another.")).toBeTruthy();
+    expect(row("online-model").getByLabelText("Custom model")).toBeTruthy();
+  });
+
+  it("is hidden in Offline mode", async () => {
+    await openSettings({ key: "works", mode: "offline" });
+
+    expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
+    expect(document.getElementById(rowDomId("online-model"))?.className).toBe("hub-row-anchor");
+  });
+});
+
 describe("Settings, Offline models", () => {
   it("starts English only, with the packs and their measured sizes in the menu", async () => {
     await openSettings();
@@ -248,7 +466,7 @@ describe("Settings, Offline models", () => {
 
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "English only",
-      "European languages · 25 languages · 639 MB",
+      "European languages · 25 languages · 640 MB",
       "All languages · about 99 languages · 989 MB · slower",
     ]);
     expect(screen.getByRole("menuitem", { name: "English only" }).getAttribute("aria-current")).toBe("true");
@@ -265,7 +483,7 @@ describe("Settings, Offline models", () => {
     expect(host.calls.find((c) => c.name === "settings.pickOfflinePack")?.args).toEqual({ pack: "european" });
     expect(row("offline-models").getByRole("progressbar", { name: "Downloading European languages" })).toBeTruthy();
     expect(row("offline-models").getByRole("button", { name: "Cancel European languages" })).toBe(document.activeElement);
-    expect(row("offline-models").getByText(/^European languages · \d+ of 639 MB/)).toBeTruthy();
+    expect(row("offline-models").getByText(/^European languages · \d+ of 640 MB/)).toBeTruthy();
 
     await wait(300);
     await settle();
@@ -325,92 +543,59 @@ describe("Settings, Offline models", () => {
   });
 });
 
-describe("Settings, Smart cleanup", () => {
-  it("reads Off while no model is on disk, and says nothing is downloaded yet", async () => {
-    await openSettings();
+// 4.1 · 35: an install still running 4.0's English or European model is offered 4.1's, never switched.
+describe("Settings, newer speech model", () => {
+  it("offers a 4.0 English install the new model, saying what improves and its size", async () => {
+    await openSettings({ speechOffer: true });
 
-    expect(row("smart-cleanup").getByRole("switch", { name: "Smart cleanup" }).getAttribute("aria-checked")).toBe("false");
-    expect(row("smart-cleanup-model").getByRole("status").textContent).toBe(
-      "Not downloaded yet, so Smart cleanup is off. Turn it on to download it; Offline uses its plain cleanup until then.",
-    );
-    expect(row("smart-cleanup-model").getByRole("button", { name: "Download" })).toBeTruthy();
+    expect(row("default-cleanup").getByText("A newer English model makes about a fifth fewer mistakes, and it's a little faster.")).toBeTruthy();
+    expect(row("default-cleanup").getByRole("button", { name: "Get the new English model · 632 MB" })).toBeTruthy();
+    expect(row("offline-models").getByRole("button", { name: "Offline language pack: English only" })).toBeTruthy();
   });
 
-  it("offers the two models with their sizes, Better chosen", async () => {
-    await openSettings();
+  it("offers a 4.0 European pack Parakeet Ultra without a speed claim", async () => {
+    await openSettings({ speechOffer: true, pack: "european" });
 
-    const labels = row("smart-cleanup-model").getAllByRole("radio").map((r) => r.textContent);
-    expect(labels).toEqual(["Standard · 1.0 GB", "Better · 2.3 GB"]);
-    expect(row("smart-cleanup-model").getByRole("radio", { name: "Better · 2.3 GB" }).getAttribute("aria-checked")).toBe("true");
+    expect(row("default-cleanup").getByText("A newer European model makes fewer mistakes.")).toBeTruthy();
+    expect(row("default-cleanup").getByRole("button", { name: "Get the new European model · 640 MB" })).toBeTruthy();
   });
 
-  it("saves the switch through the host", async () => {
-    const host = await openSettings({ smart: { installed: "better" } });
+  it("downloads the new model with progress and Cancel, then says Offline uses it", async () => {
+    const host = await openSettings({ speechOffer: true, stepMs: 15 });
 
-    fireEvent.click(row("smart-cleanup").getByRole("switch", { name: "Smart cleanup" }));
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Get the new English model · 632 MB" }));
     await settle();
 
-    expect(host.calls.find((c) => c.name === "settings.setSmartCleanup")?.args).toEqual({ on: false });
-    expect(row("smart-cleanup").getByRole("switch", { name: "Smart cleanup" }).getAttribute("aria-checked")).toBe("false");
+    expect(host.calls.some((c) => c.name === "settings.acceptSpeechModelOffer")).toBe(true);
+    expect(row("offline-models").getByRole("progressbar", { name: "Downloading the new English model" })).toBeTruthy();
+    expect(row("offline-models").getByRole("button", { name: "Cancel the new English model" })).toBeTruthy();
+    expect(row("offline-models").getByText(/^New English model · \d+ of 632 MB/)).toBeTruthy();
+
+    await wait(300);
+    await settle();
+
+    expect(screen.getByText("New English model installed. Offline now uses it.")).toBeTruthy();
+    expect(row("default-cleanup").queryByRole("button", { name: /^Get the new/ })).toBeNull();
   });
 
-  it("downloads the chosen model with progress and Cancel, then says it is ready", async () => {
-    const host = await openSettings({ stepMs: 30 });
+  it("Try again on a stopped download asks for the new model again, not a pack", async () => {
+    const host = await openSettings({ download: { pack: "none", fraction: 0.3, failed: true }, stepMs: 1000 });
 
-    fireEvent.click(row("smart-cleanup-model").getByRole("button", { name: "Download" }));
+    fireEvent.click(row("offline-models").getByRole("button", { name: "Try the new English model again" }));
     await settle();
 
-    expect(host.calls.find((c) => c.name === "settings.pickSmartCleanup")?.args).toEqual({ tier: "better" });
-    expect(row("smart-cleanup-model").getByRole("progressbar", { name: "Downloading the Better model" })).toBeTruthy();
-    expect(row("smart-cleanup-model").getByRole("button", { name: "Cancel Better" })).toBeTruthy();
-
-    await wait(600);
-    await settle();
-    expect(row("smart-cleanup-model").getByText("Better model installed: closer to what Online writes, about 5 seconds more per Dictation.")).toBeTruthy();
-    expect(row("smart-cleanup-model").getByRole("button", { name: "Remove" })).toBeTruthy();
+    expect(host.calls.some((c) => c.name === "settings.acceptSpeechModelOffer")).toBe(true);
+    expect(host.calls.some((c) => c.name === "settings.pickOfflinePack")).toBe(false);
   });
 
-  it("Cancel stops the download", async () => {
-    const host = await openSettings({ smart: { installed: null, download: { tier: "better", fraction: 0.4 } }, stepMs: 1000 });
+  it("Not now hides the offer and keeps the model that runs", async () => {
+    const host = await openSettings({ speechOffer: true });
 
-    fireEvent.click(row("smart-cleanup-model").getByRole("button", { name: "Cancel Better" }));
+    fireEvent.click(row("default-cleanup").getByRole("button", { name: "Not now" }));
     await settle();
 
-    expect(host.calls.some((c) => c.name === "settings.cancelSmartCleanup")).toBe(true);
-    expect(row("smart-cleanup-model").getByRole("button", { name: "Download" })).toBeTruthy();
-  });
-
-  it("says a stopped download stopped, and Try again picks the same model", async () => {
-    const host = await openSettings({ smart: { installed: null, download: { tier: "standard", fraction: 0.3, failed: true } }, stepMs: 1000 });
-
-    expect(row("smart-cleanup-model").getByRole("status").textContent).toBe("The download stopped. Check your internet connection, then try again.");
-    fireEvent.click(row("smart-cleanup-model").getByRole("button", { name: "Try Standard again" }));
-    await settle();
-
-    expect(host.calls.find((c) => c.name === "settings.pickSmartCleanup")?.args).toEqual({ tier: "standard" });
-  });
-
-  it("switching models downloads the other one while the installed one keeps running", async () => {
-    const host = await openSettings({ smart: { installed: "standard" }, stepMs: 1000 });
-
-    fireEvent.click(row("smart-cleanup-model").getByRole("radio", { name: "Better · 2.3 GB" }));
-    await settle();
-
-    expect(host.calls.find((c) => c.name === "settings.pickSmartCleanup")?.args).toEqual({ tier: "better" });
-    expect(row("smart-cleanup-model").getByRole("progressbar", { name: "Downloading the Better model" })).toBeTruthy();
-  });
-
-  it("Remove asks first, then deletes the model and turns Smart cleanup off", async () => {
-    const host = await openSettings({ smart: { installed: "better" } });
-
-    fireEvent.click(row("smart-cleanup-model").getByRole("button", { name: "Remove" }));
-    await settle();
-    expect(host.calls.some((c) => c.name === "settings.removeSmartCleanup")).toBe(false);
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Remove the Smart cleanup model?" })).getByRole("button", { name: "Remove" }));
-    await settle();
-    await settle();
-
-    expect(host.calls.some((c) => c.name === "settings.removeSmartCleanup")).toBe(true);
-    expect(row("smart-cleanup").getByRole("switch", { name: "Smart cleanup" }).getAttribute("aria-checked")).toBe("false");
+    expect(host.calls.some((c) => c.name === "settings.dismissSpeechModelOffer")).toBe(true);
+    expect(row("default-cleanup").queryByRole("button", { name: /^Get the new/ })).toBeNull();
+    expect(host.calls.some((c) => c.name === "settings.acceptSpeechModelOffer")).toBe(false);
   });
 });

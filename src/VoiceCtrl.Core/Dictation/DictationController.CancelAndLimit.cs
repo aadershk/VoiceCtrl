@@ -98,7 +98,7 @@ public sealed partial class DictationController
     {
         try
         {
-            AudioClip clip = await _collaborators.Recorder.StopAsync().ConfigureAwait(true);
+            AudioClip clip = await StopRecorderAsync().ConfigureAwait(true);
 
             // A clip with no speech possible in it is not worth a recovery entry.
             if (!clip.IsLikelySilent() && !clip.HasNoSignal())

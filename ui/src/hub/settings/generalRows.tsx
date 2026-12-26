@@ -27,7 +27,7 @@ const dictations = (n: number) => (n === 1 ? "1 Dictation" : `${n} Dictations`);
 const CLOCK_TICK_MS = 60_000;
 
 /**
- * Sound and Overlay, Privacy and App (slice 23). Every change is saved by the host and applies at
+ * Sound and the bar, Privacy and App (slice 23). Every change is saved by the host and applies at
  * once; the rows follow `settings.general`. Mute Other Audio's row comes from `useDictationRows`,
  * since the setting is the Dictation section's.
  */
@@ -52,7 +52,7 @@ export function useGeneralRows(): GroupRows {
         keep === "none"
           ? {
               title: "Stop keeping Dictations?",
-              body: `The ${dictations(removes)} kept on this PC are removed now. Paste Again still pastes your latest Transcription.`,
+              body: `The ${dictations(removes)} kept on this PC are removed now, and your words, time saved and speed are reset. Paste Again still pastes your latest Dictation.`,
               confirmLabel: `Remove ${removes}`,
             }
           : {
@@ -85,7 +85,7 @@ export function useGeneralRows(): GroupRows {
     ),
     "overlay-position": (
       <Segmented
-        label="Overlay position"
+        label="Bar position"
         options={dockOptions}
         value={view.overlayDock}
         onChange={(dock) => void bridge.call("settings.setOverlayDock", { dock })}
@@ -93,7 +93,7 @@ export function useGeneralRows(): GroupRows {
     ),
     "always-show-overlay": (
       <Switch
-        label="Always show the Overlay"
+        label="Always show the bar"
         checked={view.alwaysShowOverlay}
         onChange={(on) => void bridge.call("settings.setAlwaysShowOverlay", { on })}
       />
@@ -107,9 +107,6 @@ export function useGeneralRows(): GroupRows {
       </Button>
     ),
     "copy-diagnostics": <CopyDiagnosticsButton />,
-    "engine-record": (
-      <Switch label="Engine record" checked={view.engineRecord} onChange={(on) => void bridge.call("settings.setEngineRecord", { on })} />
-    ),
     "start-with-windows": (
       <Switch
         label="Start VoiceCtrl with Windows"

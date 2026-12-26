@@ -36,7 +36,18 @@ public enum OverlayControls
 
     /// <summary>"Undo" on the Cancelled notice: transcribe the cancelled recording after all.</summary>
     Undo = 64,
+
+    /// <summary>"See what changed" on the Rewritten notice: open the Dictations screen at the
+    /// rewrite's changes (4.1 · 19).</summary>
+    SeeChanges = 128,
+
+    /// <summary>"Yes" and "No" on the pricier-provider question (4.1 · 83).</summary>
+    AnswerPricier = 256,
 }
+
+/// <summary>The providers the pricier-provider question names: <paramref name="Unavailable"/>
+/// couldn't answer, and <paramref name="Pricier"/> could, at a higher price (4.1 · 83).</summary>
+public sealed record PricierAsk(string Unavailable, string Pricier);
 
 /// <summary>Why a Failed Dictation failed. The page owns the words ("No internet", "Timed out",
 /// "Service error").</summary>
@@ -75,7 +86,8 @@ public enum OverlayNotice
     RewriteFailed,
 
     /// <summary>An Email request's email could not be written (too slow, a service error, or a body
-    /// that added what the request did not say); nothing was pasted (ticket 57).</summary>
+    /// that added what the request did not say); nothing was pasted (ticket 57), and the words said
+    /// wait for Paste Again, whose key the notice names (4.1 · 40).</summary>
     EmailNotWritten,
 
     /// <summary>The text is on the clipboard but nothing that takes text has the focus: "Select a
@@ -101,10 +113,6 @@ public enum OverlayNotice
     /// <see cref="StillTranscribing"/>, which it stands in for then (ticket 57).</summary>
     StillWriting,
 
-    /// <summary>Transcribing has run past <see cref="DictationController.SlowThreshold"/>; stays,
-    /// with Cancel, until the Transcribing ends.</summary>
-    TakingLonger,
-
     /// <summary>A recording over 3 s was cancelled and kept; offers Undo (ADR-0004).</summary>
     CancelledUndo,
 
@@ -113,6 +121,45 @@ public enum OverlayNotice
 
     /// <summary>The recording was stopped at the cap and its text pasted.</summary>
     RecordingLimitReached,
+
+    /// <summary>A Waiting paste is held (Paste where I started, ticket 08): "Ready for &lt;app&gt;",
+    /// with ✕ to end the wait. Stays while any text waits for its start box.</summary>
+    ReadyFor,
+
+    /// <summary>The start box of a Paste where I started Dictation is gone (window closed, box
+    /// removed): nothing was pasted, and the text is kept for Paste Again.</summary>
+    StartBoxGone,
+
+    /// <summary>A rewrite finished after the user left the window it began in, with Paste where I
+    /// started on: nothing was replaced, and the result is kept for Paste Again (ticket 08).</summary>
+    RewriteKept,
+
+    /// <summary>Pasted, the first time a long Dictation got the lighter cleanup because this PC
+    /// can't run Smart cleanup on it in time: "Long Dictations get a lighter cleanup on this PC".
+    /// Once per install (4.1 · 10 decision 4); Settings keeps the explanation.</summary>
+    LighterCleanup,
+
+    /// <summary>A Saved rewrite was pasted: "Rewritten", with "See what changed" for a few seconds
+    /// when the result was kept on the Dictations screen (4.1 · 19).</summary>
+    Rewritten,
+
+    /// <summary>A 4.0 user held the old Rewrite keys (Ctrl + Shift): "Rewrite is now Win + Alt",
+    /// the new keys in <see cref="OverlayView.NoticeKey"/>. Once per install (4.1 · 43).</summary>
+    RewriteKeyMoved,
+
+    /// <summary>Pasted, cleaned by the model while the PC's memory was nearly full: "Memory is nearly
+    /// full · cleanup may get lighter". Once until memory has room again (4.1 · 66).</summary>
+    MemoryNearlyFull,
+
+    /// <summary>Pasted with the lighter cleanup because memory was too short to run the model
+    /// without risking the PC: "PC memory is nearly full · lighter cleanup for now". Once until
+    /// memory has room again (4.1 · 66).</summary>
+    MemoryCritical,
+
+    /// <summary>Pasted from Offline because the chosen provider couldn't answer, with a pricier
+    /// provider's key held back: "OpenAI costs more · Use it?", the
+    /// names in <see cref="OverlayView.PricierAsk"/>. Asked until answered (4.1 · 83).</summary>
+    UsePricierProvider,
 }
 
 /// <summary>
@@ -142,12 +189,26 @@ public sealed record OverlayView
     /// <summary>Set only in <see cref="OverlayPhase.Notice"/>.</summary>
     public OverlayNotice? Notice { get; init; }
 
-    /// <summary>The Paste Again key as the settings spell it ("Ctrl+Shift+V"), set on the Paste
-    /// failed notice so it can name the way to recover; null when there is none.</summary>
+    /// <summary>The Paste Again key as the settings spell it ("Ctrl+Shift+V"), set on the notices
+    /// that name the way to recover (Paste failed, Rewrite kept); null when there is none.</summary>
     public string? NoticeKey { get; init; }
+
+    /// <summary>The start window's app, set on the "Ready for &lt;app&gt;" notice; null when it
+    /// couldn't be read.</summary>
+    public string? NoticeApp { get; init; }
+
+    /// <summary>The providers the pricier-provider question names; set only on that notice.</summary>
+    public PricierAsk? PricierAsk { get; init; }
 
     /// <summary>True while the Listening or Transcribing is for a rewrite by voice, not a Dictation.</summary>
     public bool Rewrite { get; init; }
+
+    /// <summary>The Saved rewrite being applied, shown as the Transcribing pill's words (4.1 · 19);
+    /// null otherwise.</summary>
+    public string? RewriteName { get; init; }
+
+    /// <summary>The kept Dictation the Rewritten notice's "See what changed" opens.</summary>
+    public Guid? DictationId { get; init; }
 
     /// <summary>True while Transcribing is VoiceCtrl writing an email from a Rewrite key request
     /// (ticket 57), which takes seconds longer than a rewrite, so the pill says so.</summary>

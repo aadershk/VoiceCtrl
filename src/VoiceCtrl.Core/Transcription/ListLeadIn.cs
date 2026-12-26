@@ -28,20 +28,36 @@ internal static partial class ListLeadIn
             return answer;
         }
 
-        string[] leadWords = SmartCleanupGuard.Words(leadIn).ToArray();
-        string beforeList = answer[..firstItem.Index].TrimEnd('\n');
+        int listStart = firstItem.Index + firstItem.Value.Length - firstItem.Value.TrimStart().Length;
+        string beforeList = answer[..listStart].TrimEnd('\n');
         int lineStart = beforeList.LastIndexOf('\n') + 1;
         string lineAbove = beforeList[lineStart..];
 
-        if (lineAbove.Length == 0)
+        // A blank line before the list: the line above it is its own paragraph ("Hi Mark,"), not a lead-in.
+        if (lineAbove.Length == 0 || answer[beforeList.Length..listStart].Contains("\n\n"))
         {
+            leadIn = WithoutWordsAbove(leadIn, beforeList);
+            if (leadIn.Length == 0)
+            {
+                return answer;
+            }
+
             // Already there (or said in other words) higher up: leave the model's answer for the guard to judge.
-            return SmartCleanupGuard.Words(beforeList).Contains(leadWords[0]) ? answer : $"{leadIn}:\n{answer}";
+            return SmartCleanupGuard.Words(beforeList).Contains(SmartCleanupGuard.Words(leadIn).First())
+                ? answer
+                : answer[..listStart] + leadIn + ":\n" + answer[listStart..];
         }
 
         // The line above the list ends in the model's version of the lead-in sentence. If that sentence
         // is only the lead-in with words left out, the speaker's own goes back in its place.
         int sentenceStart = LastSentenceStart().Match(lineAbove) is { Success: true } boundary ? boundary.Index : 0;
+        leadIn = WithoutWordsAbove(leadIn, answer[..(lineStart + sentenceStart)]);
+        if (leadIn.Length == 0)
+        {
+            return answer;
+        }
+
+        string[] leadWords = SmartCleanupGuard.Words(leadIn).ToArray();
         string[] modelWords = SmartCleanupGuard.Words(lineAbove[sentenceStart..]).ToArray();
         bool shortened = modelWords.Length > 0 && modelWords.Length < leadWords.Length && modelWords.All(leadWords.Contains);
 
@@ -65,6 +81,29 @@ internal static partial class ListLeadIn
         int words = leadIn.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
         return words == 0 || words > MaxLeadInWords || !SmartCleanupGuard.Words(leadIn).Any() ? null : leadIn;
     }
+
+    /// <summary>The lead-in without its first words when the answer already ends with them above the
+    /// list: an email's "Hi Mark," on its own line, which would otherwise come back twice (ticket 71).</summary>
+    private static string WithoutWordsAbove(string leadIn, string above)
+    {
+        string[] aboveWords = SmartCleanupGuard.Words(above).ToArray();
+        MatchCollection leadWords = WordPattern().Matches(leadIn);
+        for (int count = Math.Min(aboveWords.Length, leadWords.Count); count > 0; count--)
+        {
+            bool repeated = Enumerable.Range(0, count).All(i =>
+                SmartCleanupGuard.Words(leadWords[i].Value).SequenceEqual([aboveWords[aboveWords.Length - count + i]]));
+            if (repeated)
+            {
+                string rest = count == leadWords.Count ? string.Empty : leadIn[leadWords[count].Index..];
+                return rest.Length == 0 ? rest : char.ToUpperInvariant(rest[0]) + rest[1..];
+            }
+        }
+
+        return leadIn;
+    }
+
+    [GeneratedRegex(@"[\w'’]+")]
+    private static partial Regex WordPattern();
 
     [GeneratedRegex(@"^\s*(?:\d+\.|-)\s", RegexOptions.Multiline)]
     private static partial Regex ListLinePattern();

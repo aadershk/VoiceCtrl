@@ -23,9 +23,10 @@ namespace VoiceCtrl.Core.Transcription;
 /// CPU-only is deliberate, not a fallback: it keeps VRAM usage at 0MB, so there's no contention with
 /// a GPU doing other work (e.g. gaming) while a dictation clip is transcribed.
 /// </summary>
-public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructionTranscriber
+public sealed partial class LocalTranscriptionClient : ITranscriptionClient, IInstructionTranscriber, ILiveTranscription
 {
-    private static readonly TimeSpan IdleUnloadDelay = TimeSpan.FromMinutes(5);
+    /// <summary>Let go after this long without a Dictation (owner, 4.1 · 76: 10 minutes, keep it ready).</summary>
+    private static readonly TimeSpan IdleUnloadDelay = TimeSpan.FromMinutes(10);
 
     private readonly Func<OfflineModel> _modelSource;
     private readonly string _modelsRoot;
@@ -33,7 +34,7 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
     private readonly Func<bool>? _shouldStayResident;
     private readonly Func<OfflineRecognizerConfig, OfflineRecognizer> _recognizerFactory;
     private readonly PersonalizationStore _personalization;
-    private readonly bool _spokenPunctuation;
+    private readonly Func<bool> _spokenSymbols;
     private readonly SpeechConditioning _conditioning;
     private readonly SmartCleanupService? _smartCleanup;
     private readonly SmartCleanupLedger? _ledger;
@@ -57,7 +58,7 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
     private string? _loadedHotwords;
     private string? _loadedModelDirectory;
     private OfflineModel? _loadedModel;
-    private OfflineRecognizer? _greedyFallback;
+    private string _loadedProvider = "cpu";
     private bool _disposed;
 
     /// <param name="shouldStayResident">
@@ -95,7 +96,7 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         Func<OfflineRecognizerConfig, OfflineRecognizer>? recognizerFactory = null,
         Func<OfflineModel>? modelSource = null,
         string? modelsRoot = null,
-        SpeechConditioning conditioning = SpeechConditioning.TrimSilence,
+        SpeechConditioning conditioning = SpeechConditioner.AppDefault,
         SmartCleanupService? smartCleanup = null,
         SmartCleanupLedger? ledger = null,
         Func<string>? cleanupLevel = null,
@@ -104,9 +105,11 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         Func<BuiltInVocabulary>? builtInVocabulary = null,
         EngineRecorder? engineRecorder = null,
         Func<string?>? foregroundWindowTitle = null,
-        Func<StyleSettings>? styles = null)
+        Func<StyleSettings>? styles = null,
+        Func<bool>? spokenSymbols = null)
     {
         _config = config;
+        _spokenSymbols = spokenSymbols ?? (() => true);
         _engine = engineRecorder;
         _builtIn = builtInVocabulary ?? (() => BuiltInVocabulary.Empty);
         _smartCleanup = smartCleanup;
@@ -117,13 +120,14 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         _foregroundProcessName = foregroundProcessName ?? ForegroundAppDetector.GetForegroundProcessName;
         _foregroundWindowTitle = foregroundWindowTitle ??
                                  (foregroundProcessName is null ? ForegroundAppDetector.GetForegroundWindowTitle : () => null);
-        _modelSource = modelSource ?? (() => OfflineModels.English with { Directory = config.LocalModelVariant });
+        _modelSource = modelSource ?? (() => config.LocalModelVariant is { } folder
+            ? OfflineModels.LegacyEnglish with { Directory = folder }
+            : OfflineModels.English);
         _modelsRoot = modelsRoot ?? UserDataPaths.Models;
         _numThreads = config.LocalNumThreads;
         _shouldStayResident = shouldStayResident;
         _recognizerFactory = recognizerFactory ?? (recognizerConfig => new OfflineRecognizer(recognizerConfig));
         _personalization = personalization ?? PersonalizationStore.Empty;
-        _spokenPunctuation = config.SpokenPunctuation;
         _conditioning = conditioning;
 
         _idleUnloadTimer = new Timer(IdleUnloadDelay.TotalMilliseconds) { AutoReset = false };
@@ -140,55 +144,10 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
             return null;
         }
 
-        return ApplySpellings(OfflineTextPostProcessor.Clean(rawText, _spokenPunctuation));
+        return ApplySpellings(OfflineTextPostProcessor.Clean(rawText));
     }
 
     Task IInstructionTranscriber.PrewarmAsync(CancellationToken cancellationToken) => PrewarmConnectionAsync(cancellationToken);
-
-    /// <summary>The speech model's raw text for a clip. Resets the idle unload timer.</summary>
-    private async Task<string> RecognizeAsync(byte[] wavBytes, CancellationToken cancellationToken)
-    {
-        float[] samples = SpeechConditioner.Condition(ReadMonoFloatSamples(wavBytes), _conditioning);
-        string rawText;
-
-        await _recognizerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            OfflineRecognizer recognizer = await EnsureRecognizerLoadedNoLockAsync(cancellationToken).ConfigureAwait(false);
-
-            using OfflineStream stream = recognizer.CreateStream();
-            stream.AcceptWaveform(16000, samples);
-            recognizer.Decode(stream);
-            rawText = stream.Result.Text;
-
-            // Beam search can answer nothing or "Yeah." for real speech (upstream bug); greedy does not.
-            if (_loadedHotwords is not null && HotwordBias.LooksLikeBeamFailure(rawText) && samples.Length >= MinSamplesForFallback)
-            {
-                SimpleFileLogger.LogInfo("Hotword decode came back empty; decoding again without it.");
-                rawText = DecodeGreedyNoLock(samples);
-            }
-        }
-        finally
-        {
-            _recognizerLock.Release();
-        }
-
-        ResetIdleTimer();
-        return rawText;
-    }
-
-    /// <summary>1.5 s of audio at 16 kHz: shorter than this after the silence trim, an empty answer is the truth.</summary>
-    private const int MinSamplesForFallback = 24000;
-
-    /// <summary>Caller must hold <see cref="_recognizerLock"/>. The second recognizer is built on first need, since the bug is rare.</summary>
-    private string DecodeGreedyNoLock(float[] samples)
-    {
-        _greedyFallback ??= _recognizerFactory(BuildRecognizerConfig(_loadedModel!, _loadedModelDirectory!, _numThreads));
-        using OfflineStream stream = _greedyFallback.CreateStream();
-        stream.AcceptWaveform(16000, samples);
-        _greedyFallback.Decode(stream);
-        return stream.Result.Text;
-    }
 
     public async Task<string?> TranscribeAsync(byte[] wavBytes, CancellationToken cancellationToken = default)
     {
@@ -221,34 +180,54 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
 
     private async Task<string> RefineAsync(string rawText, EngineTrace? trace, CancellationToken cancellationToken)
     {
-        string cleaned = OfflineTextPostProcessor.Clean(rawText, _spokenPunctuation);
+        PromptContext context = SmartCleanupContext();
+        RefinedPart part = await RefinePartAsync(rawText, context, smart: true, trace, cancellationToken).ConfigureAwait(false);
+        if (part.Changed)
+        {
+            _ledger?.Record(part.Heard);
+        }
+
+        return PasteLayout.Finish(part.Text, context, _builtIn().IsOrdinaryWord);
+    }
+
+    /// <summary>A Dictation's text, or one part of a long one (4.1 · 16), through the rules, the
+    /// Dictionary and, when <paramref name="smart"/>, Smart cleanup, in at most <paramref name="within"/>
+    /// when that is given; everything but the paste layout, which needs the whole text.</summary>
+    private async Task<RefinedPart> RefinePartAsync(
+        string rawText, PromptContext context, bool smart, EngineTrace? trace, CancellationToken cancellationToken, TimeSpan? within = null)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        string cleaned = OfflineTextPostProcessor.Clean(rawText);
 
         // Applied here rather than alongside the snippet expansion, because it only makes sense
         // for this path. Online gets the same dictionary as a prompt hint, where the model can
         // check a candidate against the audio instead of guessing from the text alone.
-        string ruleCleaned = ApplySpellings(cleaned, trace);
+        string heard = ApplySpellings(cleaned, trace);
 
-        PromptContext context = SmartCleanupContext();
-        if (_smartCleanup is not { IsAvailable: true })
+        // Spoken symbols by the careful rules (ticket 31). Smart cleanup reads the result and is told to
+        // keep the symbols: asked to judge them itself, the 4B did worse than the rules (ticket 32's
+        // bench). A symbol made here files the words as said, so Restore original gives them back.
+        string ruleCleaned = context.SpokenSymbols ? SpokenSymbolRules.Apply(heard) : heard;
+
+        // A "like" or "you know" between commas goes before Smart cleanup reads the text: the 4B
+        // sometimes dropped only the commas and kept the word (ticket 20), and a text with nothing
+        // else to do now skips the model.
+        ruleCleaned = PasteLayout.WithoutFillers(ruleCleaned, context.CleanupLevel, _builtIn().IsOrdinaryWord);
+        if (!smart || _smartCleanup is not { IsAvailable: true })
         {
-            return PasteLayout.Finish(ruleCleaned, context, _builtIn().IsOrdinaryWord);
+            return new RefinedPart(heard, ruleCleaned, ruleCleaned != heard);
         }
 
         // The rules came first and stay the fallback: this only ever improves on ruleCleaned. Words the
         // sentence shows to be wrong are mended before the cleanup reads the text, so it works on
         // the corrected words.
         string mended = await _smartCleanup
-            .Mend(ruleCleaned, context, _personalization.Dictionary, _builtIn(), cancellationToken, trace)
+            .Mend(ruleCleaned, context, _personalization.DictationWords, _builtIn(), cancellationToken, trace, within)
             .ConfigureAwait(false);
-        SmartCleanupResult smart = await _smartCleanup
-            .Clean(mended, context, _config.StyleNotes, DictionaryWithReferences(mended), cancellationToken, trace)
+        SmartCleanupResult cleanup = await _smartCleanup
+            .Clean(mended, context, _config.StyleNotes, DictionaryWithReferences(mended), cancellationToken, trace, within - clock.Elapsed)
             .ConfigureAwait(false);
-        if (smart.Applied || mended != ruleCleaned)
-        {
-            _ledger?.Record(ruleCleaned);
-        }
-
-        return PasteLayout.Finish(smart.Text, context, _builtIn().IsOrdinaryWord);
+        return new RefinedPart(heard, cleanup.Text, ruleCleaned != heard || cleanup.Applied || mended != ruleCleaned);
     }
 
     /// <summary>The Dictionary's spellings first, then the built-in list's on whatever the speech
@@ -256,8 +235,10 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
     /// overruled by the list.</summary>
     private string ApplySpellings(string text, EngineTrace? trace = null)
     {
-        IReadOnlyList<DictionaryEntry> dictionary = _personalization.Dictionary;
-        string corrected = DictionaryCorrector.Apply(text, dictionary);
+        IReadOnlyList<DictionaryEntry> dictionary = _personalization.DictationWords;
+        // The English word list guards the guesses whether or not the built-in terms are in use:
+        // without it, "later" became LaTeX and "weekend" conda (4.1 · 35).
+        string corrected = DictionaryCorrector.Apply(text, dictionary, word => BuiltInVocabulary.Shared.IsOrdinaryWord(word));
         List<(string Heard, string Term)>? changes = trace is null ? null : [];
         string spelled = _builtIn().Apply(corrected, PersonalWords(dictionary), changes);
         if (changes is not null)
@@ -273,7 +254,7 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
     /// sound like words still unexplained in this one dictation.</summary>
     private IReadOnlyList<DictionaryEntry> DictionaryWithReferences(string text)
     {
-        IReadOnlyList<DictionaryEntry> dictionary = _personalization.Dictionary;
+        IReadOnlyList<DictionaryEntry> dictionary = _personalization.DictationWords;
         IReadOnlyList<DictionaryEntry> references = _builtIn().Suggest(text, MaxBuiltInReferences, PersonalWords(dictionary));
         return references.Count == 0 ? dictionary : [.. dictionary, .. references];
     }
@@ -290,7 +271,7 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         string? processName = _foregroundProcessName();
         return GeminiPrompt.ContextFor(
             _personalization.Profiles.Resolve(processName), processName,
-            new PromptDefaults(_cleanupLevel(), _config.EnableToneAwareness, _config.PromptStyleApps, _config.ChatStyleApps, _pressEnter(), _styles()),
+            new PromptDefaults(_cleanupLevel(), _config.EnableToneAwareness, _config.PromptStyleApps, _config.ChatStyleApps, _pressEnter(), _styles(), _spokenSymbols()),
             _foregroundWindowTitle());
     }
 
@@ -345,7 +326,6 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
             SimpleFileLogger.LogInfo("Offline model or Dictionary changed; unloading the previous model.");
             existing.Dispose();
             _recognizer = null;
-            DisposeGreedyFallback();
         }
 
         string modelDirectory = model.PathUnder(_modelsRoot);
@@ -353,7 +333,8 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
             .ConfigureAwait(false);
 
         HotwordBias? bias = terms.Count > 0 ? HotwordBias.Write(modelDirectory, terms) : null;
-        OfflineRecognizerConfig config = BuildRecognizerConfig(model, modelDirectory, _numThreads, bias);
+        string provider = OnnxSessionConfig.WriteProvider(modelDirectory);
+        OfflineRecognizerConfig config = BuildRecognizerConfig(model, modelDirectory, _numThreads, bias, provider);
 
         SimpleFileLogger.LogInfo("Loading offline transcription model...");
 
@@ -367,24 +348,22 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         _loadedHotwords = hotwords;
         _loadedModel = model;
         _loadedModelDirectory = modelDirectory;
+        _loadedProvider = provider;
 
-        SimpleFileLogger.LogInfo("Offline transcription model loaded.");
+        // The folder names the model, so a log shows whether a 4.0 install is still on its old one.
+        SimpleFileLogger.LogInfo($"Offline transcription model loaded ({model.Directory}).");
         return _recognizer;
     }
 
-    private void DisposeGreedyFallback()
-    {
-        _greedyFallback?.Dispose();
-        _greedyFallback = null;
-    }
-
     /// <summary>How sherpa-onnx is set up for <paramref name="model"/>, whose files are in <paramref name="directory"/>.
-    /// With a <paramref name="bias"/> (English only) it decodes with beam search toward the Dictionary's words.</summary>
-    internal static OfflineRecognizerConfig BuildRecognizerConfig(OfflineModel model, string directory, int numThreads, HotwordBias? bias = null)
+    /// With a <paramref name="bias"/> (English only) it decodes with beam search toward the Dictionary's words.
+    /// <paramref name="provider"/> may name an <see cref="OnnxSessionConfig"/> file.</summary>
+    internal static OfflineRecognizerConfig BuildRecognizerConfig(
+        OfflineModel model, string directory, int numThreads, HotwordBias? bias = null, string provider = "cpu")
     {
         var config = new OfflineRecognizerConfig();
         config.ModelConfig.Tokens = Path.Combine(directory, "tokens.txt");
-        config.ModelConfig.Provider = "cpu";
+        config.ModelConfig.Provider = provider;
         config.ModelConfig.NumThreads = numThreads;
         config.DecodingMethod = "greedy_search";
 
@@ -407,6 +386,15 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
             config.ModelConfig.Whisper.Language = "";
             config.ModelConfig.Whisper.Task = "transcribe";
         }
+        else if (model.Kind == OfflineModelKind.Qwen3Asr)
+        {
+            // Qwen3-ASR reads its own tokenizer folder; there is no tokens.txt.
+            config.ModelConfig.Tokens = "";
+            config.ModelConfig.Qwen3Asr.ConvFrontend = Path.Combine(directory, "conv_frontend.onnx");
+            config.ModelConfig.Qwen3Asr.Encoder = Path.Combine(directory, "encoder.int8.onnx");
+            config.ModelConfig.Qwen3Asr.Decoder = Path.Combine(directory, "decoder.int8.onnx");
+            config.ModelConfig.Qwen3Asr.Tokenizer = Path.Combine(directory, "tokenizer");
+        }
         else
         {
             config.ModelConfig.Transducer.Encoder = Path.Combine(directory, "encoder.int8.onnx");
@@ -427,7 +415,6 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         {
             _recognizer?.Dispose();
             _recognizer = null;
-            DisposeGreedyFallback();
         }
         finally
         {
@@ -499,7 +486,6 @@ public sealed class LocalTranscriptionClient : ITranscriptionClient, IInstructio
         _idleUnloadTimer.Elapsed -= OnIdleTimerElapsed;
         _idleUnloadTimer.Dispose();
         _recognizer?.Dispose();
-        DisposeGreedyFallback();
         _httpClient.Dispose();
         _recognizerLock.Dispose();
     }

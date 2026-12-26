@@ -23,6 +23,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page).toHaveScreenshot(`dictionary-${theme}.png`);
   });
 
+  test(`dictionary learned words, ${theme}`, async ({ page }) => {
+    await openScreen(page, "Dictionary", `theme=${theme}&words=learned`);
+    await expect(page.getByRole("heading", { name: "7 words" })).toBeVisible();
+    await expect(page.getByText("also heard as “Vedart” · learned when you fixed it")).toBeVisible();
+    await expect(page).toHaveScreenshot(`dictionary-learned-${theme}.png`);
+  });
+
   test(`dictionary add word, duplicate, ${theme}`, async ({ page }) => {
     await openScreen(page, "Dictionary", `theme=${theme}`);
     await page.getByRole("button", { name: "Add word" }).click();
@@ -33,37 +40,13 @@ for (const theme of ["light", "dark"] as const) {
   });
 
   test(`dictionary empty, ${theme}`, async ({ page }) => {
-    await openScreen(page, "Dictionary", `theme=${theme}&words=empty&sugg=off`);
+    await openScreen(page, "Dictionary", `theme=${theme}&words=empty`);
     await expect(page.getByRole("heading", { name: "No words yet" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Turn on" })).toBeVisible();
     await expect(page).toHaveScreenshot(`dictionary-empty-${theme}.png`);
   });
 
-  test(`dictionary suggestion added, ${theme}`, async ({ page }) => {
-    await openScreen(page, "Dictionary", `theme=${theme}`);
-    await page.getByRole("button", { name: "Add Maya Ortiz" }).click();
-    await expect(page.getByText("Added Maya Ortiz to your Dictionary")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "6 words" })).toBeVisible();
-    await expect(page.getByText("2 suggestions")).toBeVisible();
-    await page.mouse.move(1000, 660);
-    await expect(page).toHaveScreenshot(`dictionary-suggestion-added-${theme}.png`);
-  });
 
-  test(`settings word suggestions, ${theme}`, async ({ page }) => {
-    await openScreen(page, "Settings", `theme=${theme}&tskey=works`);
-    const group = page.getByRole("region", { name: "Word suggestions", exact: true });
-    await group.scrollIntoViewIfNeeded();
-    await expect(group.getByText("ts_l ···· 9c2e")).toBeVisible();
-    await expect(group).toHaveScreenshot(`settings-word-suggestions-${theme}.png`);
-  });
 
-  test(`settings word suggestions, key refused, ${theme}`, async ({ page }) => {
-    await openScreen(page, "Settings", `theme=${theme}&tskey=rejected&sugg=off`);
-    const group = page.getByRole("region", { name: "Word suggestions", exact: true });
-    await group.scrollIntoViewIfNeeded();
-    await expect(group.getByRole("status")).toHaveText("That key didn't work · Try another");
-    await expect(group).toHaveScreenshot(`settings-word-suggestions-refused-${theme}.png`);
-  });
 
   test(`dictionary import menu, ${theme}`, async ({ page }) => {
     await openScreen(page, "Dictionary", `theme=${theme}`);

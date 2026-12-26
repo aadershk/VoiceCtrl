@@ -13,7 +13,7 @@ export function flyoutStatusLine(status: AppStatus): string {
     case "ready":
       return `Ready · ${readyHint(status.hotkey, status.talkKeys)}`;
     case "paused":
-      return status.talkKeys ? "Paused · Your hotkeys do nothing" : `Paused · The ${status.hotkey} double-tap does nothing`;
+      return status.talkKeys ? "Paused · Your keys do nothing" : `Paused · The ${status.hotkey} double-tap does nothing`;
     default: {
       const card = statusCardState(status, noActions);
       return card.kind === "warning" ? `${card.title} · ${card.fix}` : "";

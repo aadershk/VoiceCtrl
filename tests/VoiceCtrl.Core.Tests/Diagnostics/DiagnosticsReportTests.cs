@@ -21,7 +21,6 @@ public class DiagnosticsReportTests
         Settings: settings ?? new UserSettings(),
         Online: OnlinePresets.For(OnlineProvider.Nvidia, new OtherProviderSettings()),
         SavedProviderKeys: [OnlineProvider.Gemini],
-        TypeSafeKeySaved: false,
         PasteAgainTaken: false,
         DictionaryTerms: 12,
         Snippets: 3,
@@ -70,7 +69,7 @@ public class DiagnosticsReportTests
         Assert.Contains("Gemini key: saved", report);
         Assert.Contains("NVIDIA key: not saved", report);
         Assert.Contains($"Online provider: NVIDIA (Dictation {OnlinePresets.NvidiaAudioModel}; text {OnlinePresets.NvidiaTextModel}, then {OnlinePresets.NvidiaTextBackup})", report);
-        Assert.Contains("TypeSafe key: not saved", report);
+        Assert.DoesNotContain("TypeSafe", report);
         Assert.Contains("Dictionary words: 12", report);
         Assert.Contains("Snippets: 3", report);
         Assert.Contains("Profiles: 2", report);

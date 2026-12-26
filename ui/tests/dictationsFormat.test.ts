@@ -7,13 +7,23 @@ import {
   latestContext,
   matches,
   rowMeta,
+  statsText,
   subtitleFor,
 } from "../src/hub/dictations/format";
 
 // Tuesday 29 September 2026, 10:00 local time.
 const NOW = new Date(2026, 8, 29, 10, 0).getTime();
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 8, day, hour, minute).getTime();
-const item = (id: string, atMs: number, text = id, app: string | null = null): DictationItem => ({ id, text, atMs, app, hasOriginal: false });
+const item = (id: string, atMs: number, text = id, app: string | null = null): DictationItem => ({
+  id,
+  text,
+  atMs,
+  app,
+  hasOriginal: false,
+  original: null,
+  isRewrite: false,
+  rewriteName: null,
+});
 const LOCALE = "en-GB";
 
 describe("dayGroups", () => {
@@ -39,6 +49,12 @@ describe("latestContext", () => {
     expect(latestContext(item("a", NOW - 20_000), NOW, LOCALE)).toBe("just now");
     expect(latestContext(item("a", at(29, 7, 5)), NOW, LOCALE)).toBe("today at 07:05");
     expect(latestContext(item("a", at(28, 18, 5), "x", "Slack"), NOW, LOCALE)).toBe("into Slack · yesterday at 18:05");
+  });
+
+  it("leads with the Saved rewrite that made it (4.1 · 19)", () => {
+    const polished = { ...item("a", NOW - 20_000, "x", "Outlook"), isRewrite: true, rewriteName: "Polish" };
+    expect(latestContext(polished, NOW, LOCALE)).toBe("Polish · into Outlook · just now");
+    expect(latestContext({ ...polished, app: null }, NOW, LOCALE)).toBe("Polish · just now");
   });
 });
 
@@ -79,5 +95,25 @@ describe("subtitleFor", () => {
     expect(subtitleFor("last50")).toBe("Your last 50, kept on this PC. Audio is never saved.");
     expect(subtitleFor("last24Hours")).toBe("The last 24 hours, kept on this PC. Audio is never saved.");
     expect(subtitleFor("none")).toBe("Not kept. Audio is never saved either.");
+  });
+});
+
+describe("stats strip (4.1 · 24)", () => {
+  const since = new Date(2026, 9, 21).getTime();
+
+  it("time saved is typing the words at 40 a minute minus the time talking; speed is words per minute talked", () => {
+    // 12,480 words in 5,060 s: 312 min to type, 84.3 min talked.
+    const text = statsText({ words: 12_480, spokenSeconds: 5_060, sinceMs: since }, "en-GB");
+    expect(text).toEqual({ words: "12,480", saved: "3 h 48 min", wpm: "148", timesTyping: "3.7x typing", since: "21 October" });
+  });
+
+  it("says minutes under an hour, whole hours from ten, and never a negative saving", () => {
+    expect(statsText({ words: 400, spokenSeconds: 180, sinceMs: since }, "en-GB").saved).toBe("7 min");
+    expect(statsText({ words: 40_000, spokenSeconds: 18_000, sinceMs: since }, "en-GB").saved).toBe("12 h");
+    expect(statsText({ words: 2_400, spokenSeconds: 1_200, sinceMs: since }, "en-GB").saved).toBe("40 min");
+    expect(statsText({ words: 4_800, spokenSeconds: 2_400, sinceMs: since }, "en-GB").saved).toBe("1 h 20 min");
+    const slow = statsText({ words: 10, spokenSeconds: 60, sinceMs: since }, "en-GB");
+    expect(slow.saved).toBe("under 1 min");
+    expect(slow.timesTyping).toBeNull();
   });
 });

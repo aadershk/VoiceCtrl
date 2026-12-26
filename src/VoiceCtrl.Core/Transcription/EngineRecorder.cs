@@ -34,12 +34,14 @@ internal sealed class EngineTrace
     public void RecordCleanup(SmartCleanupResult result, long elapsedMs)
     {
         string? reason = result.Reason;
-        bool reachedModel = reason is null || !(reason.StartsWith("gate:", StringComparison.Ordinal) || reason == "no model");
+        bool reachedModel = reason is null
+            || !(reason.StartsWith("gate:", StringComparison.Ordinal) || reason == "no model" || reason == SmartCleanupEngine.LighterReason);
         SmartCleanup = reason switch
         {
             null => "applied",
             _ when reason.StartsWith("gate:", StringComparison.Ordinal) => "gated off",
             "no model" => "not available",
+            SmartCleanupEngine.LighterReason => "lighter cleanup",
             "timed out" => "timed out",
             _ when reason.StartsWith("model failed", StringComparison.Ordinal) => "failed",
             _ when reason.StartsWith("guard:", StringComparison.Ordinal) => "guard rejected",

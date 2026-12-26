@@ -2,7 +2,10 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- The Windows SDK target brings Windows' media controls (Mute Other Audio pauses media,
+         4.1 · 26); they exist from Windows 10 1809. -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- WinForms, not WPF (spec §2): the message loop, NotifyIcon, and Forms whose CreateParams
@@ -11,7 +14,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- The version pages show (app.ready) and the single-instance build check. Bump it with
          each release tag; nothing does that automatically. -->
-    <Version>4.0.0</Version>
+    <Version>4.1.0</Version>
     <!-- Embedded in the exe: Explorer, Alt+Tab, the taskbar and the Start Menu shortcut use it. -->
     <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
   </PropertyGroup>

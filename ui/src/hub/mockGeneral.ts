@@ -1,5 +1,5 @@
 /**
- * Sound and Overlay, Privacy and App: fake host commands (spec §6), for `npm run dev`, Vitest and
+ * Sound and the bar, Privacy and App: fake host commands (spec §6), for `npm run dev`, Vitest and
  * the Playwright visual tests. Update checks walk the real states on a timer: a check finds 4.1
  * unless the scenario says it is up to date.
  */
@@ -20,7 +20,6 @@ export interface GeneralScenario {
   dock?: OverlayDock;
   alwaysShow?: boolean;
   startWithWindows?: boolean;
-  engineRecord?: boolean;
   /** Copy diagnostics finds the clipboard busy. */
   clipboardBusy?: boolean;
   /** How often a check or download moves on, in ms. */
@@ -48,7 +47,6 @@ export function generalScenarioFromQuery(search: string): GeneralScenario {
   if (q.get("sound") === "1") scenario.soundCues = true;
   if (q.get("always") === "1") scenario.alwaysShow = true;
   if (q.get("autostart") === "0") scenario.startWithWindows = false;
-  if (q.get("engine") === "1") scenario.engineRecord = true;
   if (q.get("clipboardBusy") === "1") scenario.clipboardBusy = true;
   const step = q.get("step");
   if (step) scenario.stepMs = Number(step);
@@ -81,7 +79,6 @@ export function installGeneralMock(host: MockHost, scenario: GeneralScenario = {
     keepDictations: scenario.keep ?? "last50",
     startWithWindows: scenario.startWithWindows ?? true,
     updates,
-    engineRecord: scenario.engineRecord ?? false,
   };
   const step = scenario.stepMs ?? 400;
 
@@ -137,10 +134,6 @@ export function installGeneralMock(host: MockHost, scenario: GeneralScenario = {
   });
   host.handle("settings.setKeepDictations", ({ keep }) => {
     save({ keepDictations: keep });
-    return null;
-  });
-  host.handle("settings.setEngineRecord", ({ on }) => {
-    save({ engineRecord: on });
     return null;
   });
   host.handle("settings.openDataFolder", () => null);

@@ -14,7 +14,7 @@ public static class Recorder
     {
         Directory.CreateDirectory(set.AudioDirectory);
         using var enumerator = new MMDeviceEnumerator();
-        string device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications).FriendlyName;
+        string device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console).FriendlyName;
 
         Console.WriteLine($"Microphone: {device}");
         Console.WriteLine("Read each script at your normal dictation pace, as if typing it by voice.");

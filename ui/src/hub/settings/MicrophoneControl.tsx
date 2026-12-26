@@ -7,6 +7,9 @@ import { Button, Menu, MenuAnchor, MenuItem, MenuSeparator } from "../../design/
 const BAR_GAIN = [0.8, 1.25, 1] as const;
 const BAR_REST = 0.3;
 
+/** How long Test shows the level before it closes the microphone again (4.1 · 44). */
+export const MIC_TEST_MS = 15_000;
+
 /**
  * The microphone row's live three-bar level (research 10: "a live three-bar coral level"). It
  * asks the host for the level only while it is on screen and the window is visible, because an
@@ -69,6 +72,8 @@ export interface MicrophoneControlProps {
   mics: MicrophonesView;
   /** Opens the menu on arrival: the status card's "No microphone" lands here to fix it. */
   landing: boolean;
+  /** False where the page already shows the level (Setup's mic test): two would fight over the preview. */
+  showTest?: boolean;
   onPick: (id: string | null) => void;
 }
 
@@ -87,14 +92,25 @@ export function isUnplugged(view: DictationSettingsView, mics: MicrophonesView):
   return view.microphoneId !== null && !mics.devices.some((d) => d.id === view.microphoneId);
 }
 
-/** Microphone (research 10 Settings): the live level beside a dropdown of Windows' microphones. */
-export function MicrophoneControl({ bridge, view, mics, landing, onPick }: MicrophoneControlProps) {
+/**
+ * Microphone (research 10 Settings): a dropdown of Windows' microphones, with Test beside it. The
+ * level shows only after Test, for 15 s, so opening Settings never lights Windows' microphone
+ * indicator (4.1 · 44).
+ */
+export function MicrophoneControl({ bridge, view, mics, landing, onPick, showTest = true }: MicrophoneControlProps) {
   const [open, setOpen] = useState(false);
+  const [testing, setTesting] = useState(false);
   const hasMics = mics.devices.length > 0;
 
   useEffect(() => {
     if (landing && hasMics) setOpen(true);
   }, [landing, hasMics]);
+
+  useEffect(() => {
+    if (!testing) return;
+    const timer = setTimeout(() => setTesting(false), MIC_TEST_MS);
+    return () => clearTimeout(timer);
+  }, [testing]);
 
   if (!hasMics) {
     return (
@@ -110,7 +126,19 @@ export function MicrophoneControl({ bridge, view, mics, landing, onPick }: Micro
 
   return (
     <>
-      <MicLevel bridge={bridge} />
+      {showTest &&
+        (testing ? (
+          <span className="hub-mic-test">
+            <MicLevel bridge={bridge} />
+            <Button variant="ghost" size="sm" onClick={() => setTesting(false)}>
+              Stop
+            </Button>
+          </span>
+        ) : (
+          <Button variant="ghost" size="sm" aria-label="Test the microphone" onClick={() => setTesting(true)}>
+            Test
+          </Button>
+        ))}
       <MenuAnchor>
         <Button
           className="hub-mic-button"

@@ -55,6 +55,22 @@ public class AppStatusTrackerTests
         Assert.Equal(offlineFallback, status.OfflineFallback);
     }
 
+    [Theory]
+    [InlineData(TranscriptionModePreference.Auto, true)]
+    [InlineData(TranscriptionModePreference.Online, false)]
+    public void OnlineUsedUp_SaysWhyAndWhetherOfflineStandsIn(TranscriptionModePreference mode, bool offlineFallback)
+    {
+        var usedUp = new UsedUp(UsedUpReason.DailyLimit, DateTimeOffset.UtcNow.AddHours(3));
+        _keyHealth.ReportUsedUp(VoiceCtrl.Core.Online.OnlineProvider.Gemini, usedUp.Reason, usedUp.Until);
+
+        AppStatus status = CreateTracker(mode: mode).Current;
+
+        Assert.Equal(AppStatusKind.OnlineUsedUp, status.Kind);
+        Assert.Equal(usedUp, status.UsedUp);
+        Assert.Equal(offlineFallback, status.OfflineFallback);
+        Assert.Equal(AppStatusKind.Ready, CreateTracker(mode: TranscriptionModePreference.Offline).Current.Kind);
+    }
+
     [Fact]
     public void RefusedKey_DoesNotMatterInOfflineMode()
     {

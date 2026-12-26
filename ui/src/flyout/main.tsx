@@ -29,6 +29,10 @@ function mockHost() {
       // ?talk=1: the shipped default, Trigger Key on. Without it, the Trigger Key is removed.
       talkKeys: query.get("talk") === "1" ? ["Left Ctrl", "Left Win"] : null,
       provider: query.get("provider") ?? "Gemini",
+      // ?status=onlineUsedUp&used=daily: a used-up daily limit; otherwise credit (4.1 · 83).
+      usedUp: kind === "onlineUsedUp"
+        ? { reason: query.get("used") === "daily" ? "dailyLimit" : "credit", until: "2026-12-17T08:00:00+00:00" }
+        : null,
     },
   });
   installFlyoutMock(host);

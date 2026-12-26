@@ -30,7 +30,14 @@ public sealed record OverlayState(
     bool AfterCancel,
     bool Rewrite,
     bool Locked,
-    bool Writing)
+    bool Writing,
+    string? NoticeApp = null,
+    bool CanSeeChanges = false,
+    string? RewriteName = null,
+    string? DictationId = null,
+    bool CanAnswerPricier = false,
+    string? UnavailableProvider = null,
+    string? PricierProvider = null)
 {
     public static OverlayState From(OverlayView view, int seq) => new(
         seq,
@@ -50,7 +57,14 @@ public sealed record OverlayState(
         view.AfterCancel,
         view.Rewrite,
         view.Locked,
-        view.Writing);
+        view.Writing,
+        view.NoticeApp,
+        CanSeeChanges: view.Controls.HasFlag(OverlayControls.SeeChanges),
+        view.RewriteName,
+        DictationId: view.DictationId?.ToString(),
+        CanAnswerPricier: view.Controls.HasFlag(OverlayControls.AnswerPricier),
+        UnavailableProvider: view.PricierAsk?.Unavailable,
+        PricierProvider: view.PricierAsk?.Pricier);
 }
 
 /// <summary>The page's snapshot after <c>app.ready</c> and after a reload: the current view.</summary>
@@ -123,6 +137,15 @@ public sealed record DismissFromOverlay(string FailedId);
 /// <summary>"Add an API key" was clicked: open Settings at the Online provider's key row.</summary>
 [BridgeCommand("overlay.openKeySettings")]
 public sealed record OpenKeySettings;
+
+/// <summary>"See what changed" on the Rewritten notice: open the Dictations screen with that
+/// Dictation's changes showing (4.1 · 19).</summary>
+[BridgeCommand("overlay.seeChanges")]
+public sealed record SeeChangesFromOverlay(string DictationId);
+
+/// <summary>"Yes" (<c>Allow</c>) or "No" on the pricier-provider question (4.1 · 83).</summary>
+[BridgeCommand("overlay.answerPricier")]
+public sealed record AnswerPricierFromOverlay(bool Allow);
 
 /// <summary>
 /// How the page lays the Overlay out: the dock (which way the pill grows), and whether the desktop

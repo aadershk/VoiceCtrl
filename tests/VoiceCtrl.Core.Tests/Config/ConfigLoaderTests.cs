@@ -24,9 +24,17 @@ public class ConfigLoaderTests : IDisposable
         Assert.Equal("standard", config.CleanupLevel);
         Assert.Empty(config.PromptStyleApps);
         Assert.Empty(config.ChatStyleApps);
-        Assert.Equal("parakeet-tdt-0.6b-v2", config.LocalModelVariant);
+        Assert.Null(config.LocalModelVariant);
         Assert.False(config.CompressUpload);
-        Assert.False(config.SpokenPunctuation);
+    }
+
+    [Fact]
+    public void AModelVariantThatNamesTheOld_Default_ForcesNothing()
+    {
+        // v3's .env template wrote the default out; copied over, it must not pin 4.0's model (4.1 · 35).
+        var settings = new UserSettings { Advanced = new AdvancedSection { LocalModelVariant = "parakeet-tdt-0.6b-v2" } };
+
+        Assert.Null(ConfigLoader.Load(settings, geminiApiKey: "").LocalModelVariant);
     }
 
     [Fact]
@@ -68,7 +76,6 @@ public class ConfigLoaderTests : IDisposable
         Assert.Equal("some-other-model", config.LocalModelVariant);
         Assert.Equal(4, config.LocalNumThreads);
         Assert.True(config.CompressUpload);
-        Assert.True(config.SpokenPunctuation);
     }
 
     [Theory]

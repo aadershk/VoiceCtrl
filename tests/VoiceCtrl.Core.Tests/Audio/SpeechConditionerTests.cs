@@ -30,6 +30,17 @@ public class SpeechConditionerTests
     }
 
     [Fact]
+    public void Trim_OnAQuietMic_KeepsTheLastWordsQuietEnd()
+    {
+        // 4.1 · 61: speech near -40 dBFS whose last word fades to -60 dBFS, under the old fixed bar.
+        float[] clip = [.. Tone(1, 0.014f), .. Tone(0.4, 0.0014f), .. Silence(2)];
+
+        float[] trimmed = SpeechConditioner.Condition(clip, SpeechConditioning.TrimSilence);
+
+        Assert.InRange(trimmed.Length, (int)(1.55 * Rate), (int)(1.75 * Rate)); // speech, its end, and padding
+    }
+
+    [Fact]
     public void Trim_LeavesAClipWithNoSpeechAlone()
     {
         float[] clip = Silence(2);

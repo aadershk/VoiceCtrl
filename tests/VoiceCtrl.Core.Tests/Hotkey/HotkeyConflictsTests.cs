@@ -37,6 +37,11 @@ public class HotkeyConflictsTests
     public void TheDefaultTalkKeys_CtrlWin_DoNotWarn() =>
         Assert.Null(HotkeyConflicts.For(HotkeySettings.DefaultTriggerVks, multipleInputLanguages: true));
 
+    /// <summary>4.1 · 43: the default Rewrite keys clash with nothing, even with several layouts.</summary>
+    [Fact]
+    public void TheDefaultRewriteKeys_WinAlt_DoNotWarn() =>
+        Assert.Null(HotkeyConflicts.For(HotkeySettings.DefaultRewriteVks, multipleInputLanguages: true));
+
     [Fact]
     public void AWinKeyAlone_WarnsAboutTheStartMenu()
     {

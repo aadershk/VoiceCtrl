@@ -14,15 +14,15 @@ internal sealed class GeminiEmailBodyWriter : IEmailBodyWriter, IDisposable
 {
     private readonly HttpClient _http;
     private readonly Func<string> _apiKey;
-    private readonly string _modelId;
+    private readonly Func<string> _modelId;
     private readonly string _thinkingLevel;
 
     /// <param name="apiKey">Read at each request, so a key saved while the app runs is used at once.</param>
     /// <param name="handler">Test seam for the network; null uses the real one.</param>
-    public GeminiEmailBodyWriter(AppConfig config, Func<string> apiKey, HttpMessageHandler? handler = null)
+    public GeminiEmailBodyWriter(AppConfig config, Func<string> apiKey, HttpMessageHandler? handler = null, Func<string>? model = null)
     {
         _apiKey = apiKey;
-        _modelId = config.GeminiModelId;
+        _modelId = model ?? (() => config.GeminiModelId);
         _thinkingLevel = config.ThinkingLevel;
         _http = handler is null ? new HttpClient() : new HttpClient(handler);
         _http.Timeout = TimeSpan.FromSeconds(30);
@@ -46,7 +46,7 @@ internal sealed class GeminiEmailBodyWriter : IEmailBodyWriter, IDisposable
 
         // The primary model, then the backup if it is busy or slow to answer (ticket 60).
         return ModelAttempts.RunAsync(
-            GeminiTranscriptionClient.ModelsFor(_modelId), ModelAttempts.TextDeadline(600),
+            GeminiTranscriptionClient.ModelsFor(_modelId()), ModelAttempts.TextDeadline(600),
             (model, token) => AskAsync(model, body, token), "Online email (Gemini)", cancellationToken);
     }
 
@@ -64,7 +64,7 @@ internal sealed class GeminiEmailBodyWriter : IEmailBodyWriter, IDisposable
         }
 
         GenerateContentResponse? parsed = JsonSerializer.Deserialize<GenerateContentResponse>(json);
-        return parsed?.Candidates?.FirstOrDefault()?.Content?.Parts?.FirstOrDefault(p => p.Text is not null)?.Text;
+        return parsed?.AnswerText();
     }
     private static string ErrorMessage(string json)
     {

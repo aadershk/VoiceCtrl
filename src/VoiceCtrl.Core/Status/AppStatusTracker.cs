@@ -95,16 +95,20 @@ public sealed class AppStatusTracker : IDisposable
         HotkeySettings hotkeys = _settings.Current.Dictation.Hotkeys;
         string hotkey = hotkeys.HotkeyKey;
 
-        // No microphone first: nothing can be dictated at all. A refused key only matters when
-        // Online can be used.
+        // No microphone first: nothing can be dictated at all. A refused key or a used-up provider
+        // only matters when Online can be used.
+        UsedUp? usedUp = mode != TranscriptionModePreference.Offline ? _keyHealth.UsedUp : null;
         AppStatusKind kind = !_microphones.HasMicrophone ? AppStatusKind.NoMicrophone
             : _keyHealth.IsRejected && mode != TranscriptionModePreference.Offline ? AppStatusKind.ApiKeyNotWorking
+            : usedUp is not null ? AppStatusKind.OnlineUsedUp
             : _paused ? AppStatusKind.Paused
             : AppStatusKind.Ready;
 
-        bool offlineFallback = kind == AppStatusKind.ApiKeyNotWorking && mode == TranscriptionModePreference.Auto;
+        bool offlineFallback = kind is AppStatusKind.ApiKeyNotWorking or AppStatusKind.OnlineUsedUp && mode == TranscriptionModePreference.Auto;
         string provider = Online.OnlinePresets.NameOf(_settings.Current.Transcription.Provider ?? Online.ProviderMigration.Default);
-        return new AppStatus(kind, hotkey, _paused, offlineFallback, hotkeys.IsTriggerReady ? hotkeys.TriggerChips : null, provider);
+        return new AppStatus(
+            kind, hotkey, _paused, offlineFallback, hotkeys.IsTriggerReady ? hotkeys.TriggerChips : null, provider,
+            kind == AppStatusKind.OnlineUsedUp ? usedUp : null);
     }
 
     public void Dispose()

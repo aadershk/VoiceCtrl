@@ -45,15 +45,28 @@ public static class OnlineFailures
         _ => false,
     };
 
+    /// <summary>
+    /// The balance or spend limit is spent (4.1 · 83): Google answers 402 once a prepaid balance is at
+    /// $0, and stops every key of that billing account; OpenAI answers 429 with
+    /// <c>insufficient_quota</c>, <c>credit_balance_exhausted</c> or a <c>*_spend_limit_exceeded</c>
+    /// code; Mistral answers 402. No retry helps until someone tops up.
+    /// </summary>
+    public static bool IsOutOfCredit(OnlineServiceException ex) =>
+        ex.StatusCode == HttpStatusCode.PaymentRequired ||
+        (ex.StatusCode == HttpStatusCode.TooManyRequests &&
+         (ex.Message.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase) ||
+          ex.Message.Contains("credit_balance_exhausted", StringComparison.OrdinalIgnoreCase) ||
+          ex.Message.Contains("spend_limit_exceeded", StringComparison.OrdinalIgnoreCase)));
+
     /// <summary>The network, not the provider: no connection, or the request's own deadline passed.
     /// False when the caller cancelled, which must stay a cancellation.</summary>
     public static bool IsConnectivity(Exception ex, CancellationToken cancellationToken) =>
         ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested;
 
-    /// <summary>Another provider (or Offline) may do better: busy, unreachable, or this key refused.</summary>
+    /// <summary>Another provider (or Offline) may do better: busy, unreachable, out of credit, or this key refused.</summary>
     public static bool IsWorthAnotherTry(Exception ex, CancellationToken cancellationToken) => !cancellationToken.IsCancellationRequested && ex switch
     {
-        OnlineServiceException service => IsTransient(service) || IsKeyRejection(service),
+        OnlineServiceException service => IsTransient(service) || IsKeyRejection(service) || IsOutOfCredit(service),
         _ => IsConnectivity(ex, cancellationToken),
     };
 

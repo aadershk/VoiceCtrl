@@ -69,25 +69,38 @@ internal static partial class RewriteText
     /// <summary>The fixed rules plus the Dictionary's spellings, so a rewrite keeps the user's names.</summary>
     public static string System(IReadOnlyList<DictionaryEntry> dictionary)
     {
-        if (dictionary.Count == 0)
-        {
-            return Rules;
-        }
-
-        return Rules + "\n\nSpell these names, products and terms exactly like this when they appear: " +
-               string.Join(", ", dictionary.Take(50).Select(entry => entry.Word)) + ".";
+        return dictionary.Count == 0 ? Rules : Rules + "\n\n" + Spellings(dictionary);
     }
+
+    private static string Spellings(IReadOnlyList<DictionaryEntry> dictionary) =>
+        "Spell these names, products and terms exactly like this when they appear: " +
+        string.Join(", ", dictionary.Take(50).Select(entry => entry.Word)) + ".";
 
     /// <summary>The user turn for the local model, which is given the instruction as text. The
     /// instruction comes after the text: it is the last thing the model reads, so an order inside
     /// the text does not outrank it.</summary>
     public static string User(string instruction, string text) => $"<text>\n{text}\n</text>\n\nInstruction: {instruction.Trim()}";
 
-    /// <summary>The Gemini prompt, which hears the instruction as audio next to it.</summary>
-    public static string GeminiPrompt(IReadOnlyList<DictionaryEntry> dictionary, string text) =>
+    /// <summary>The local model's user turn with the Dictionary's spellings ahead of it, rather than in
+    /// <see cref="System"/> (4.1 · 40): the rules and examples are then the same whatever the Dictionary
+    /// holds, so the model keeps them read on disk and a new word never makes it read them again.</summary>
+    public static string LocalUser(string instruction, string text, IReadOnlyList<DictionaryEntry> dictionary) =>
+        (dictionary.Count == 0 ? "" : Spellings(dictionary) + "\n\n") + User(instruction, text);
+
+    /// <summary>The Gemini prompt, which hears the instruction as audio next to it. The Saved rewrites
+    /// are listed by name, so saying one's name applies its instruction in the same call (4.1 · 19).</summary>
+    public static string GeminiPrompt(IReadOnlyList<DictionaryEntry> dictionary, string text, IReadOnlyList<SavedRewrite>? savedRewrites = null) =>
         System(dictionary) +
         "\n\nThe audio is the user's spoken instruction. Listen to it, then apply it to this text. " +
-        "If the audio holds no speech, reply with exactly [NO_SPEECH_DETECTED].\n\n<text>\n" + text + "\n</text>";
+        "If the audio holds no speech, reply with exactly [NO_SPEECH_DETECTED]." +
+        SavedRewriteNamesPart(savedRewrites) +
+        "\n\n<text>\n" + text + "\n</text>";
+
+    private static string SavedRewriteNamesPart(IReadOnlyList<SavedRewrite>? savedRewrites) =>
+        savedRewrites is not { Count: > 0 }
+            ? string.Empty
+            : "\n\nIf the spoken instruction is only one of these names, follow the instruction given for that name:\n" +
+              string.Join('\n', savedRewrites.Select(rewrite => $"- {rewrite.Name}: {rewrite.Instruction}"));
 
     /// <summary>The model's reply as the text to paste, or null when it gave nothing usable.
     /// Takes off what models wrap an answer in: a thinking block, the tags they were shown, a

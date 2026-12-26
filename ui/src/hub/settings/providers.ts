@@ -20,8 +20,9 @@ export const PROVIDER_NAMES: Record<OnlineProvider, string> = {
 };
 
 /** Where to get a key; Other has no one place. The host lets the page open only these hosts. */
-export const KEY_PAGES: Record<OnlineProvider, { url: string; site: string; steps: string } | null> = {
-  gemini: { url: "https://aistudio.google.com/apikey", site: "AI Studio", steps: "Sign in, then click Create API key." },
+export const KEY_PAGES: Record<OnlineProvider, { url: string; site: string; steps: string; credit?: string } | null> = {
+  // A small prepaid balance is a hard cap: at $0 Google stops the key (4.1 · 83).
+  gemini: { url: "https://aistudio.google.com/apikey", site: "AI Studio", steps: "Create an API key in AI Studio.", credit: "Add $5 of prepaid credit under Billing." },
   nvidia: { url: "https://build.nvidia.com/settings/api-keys", site: "NVIDIA Build", steps: "Sign in, then click Generate API Key." },
   openAi: { url: "https://platform.openai.com/api-keys", site: "OpenAI", steps: "Sign in, then click Create new secret key." },
   other: null,

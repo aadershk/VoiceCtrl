@@ -42,7 +42,6 @@ export function styleLabel(style: string): string {
   return STYLE_OPTIONS.find((o) => o.value === style)?.label ?? "";
 }
 
-export const YOUR_NAME_NOTE = "Signs the emails VoiceCtrl writes for you. Leave it empty to sign without a name.";
-
-export const YOUR_NAME_ROW = "your-name";
 export const MOVE_APPS_ROW = "move-apps";
+/** Quick Find's "Set an app differently" lands here (4.1 · 45). */
+export const SET_APART_ROW = "set-apart";

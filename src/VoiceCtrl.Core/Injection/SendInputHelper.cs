@@ -40,16 +40,31 @@ public static class SendInputHelper
 
     /// <summary>Shift + Left arrow <paramref name="count"/> times, in one batch so nothing the user
     /// types can land in between: selects that many characters before the caret.</summary>
-    public static void SendShiftLeft(int count)
+    public static void SendShiftLeft(int count) => SendRepeated([NativeMethods.VK_LSHIFT], NativeMethods.VK_LEFT, count);
+
+    /// <summary>Ctrl + Shift + Left <paramref name="count"/> times: selects that many words before the caret.</summary>
+    public static void SendCtrlShiftLeft(int count) =>
+        SendRepeated([NativeMethods.VK_LCONTROL, NativeMethods.VK_LSHIFT], NativeMethods.VK_LEFT, count);
+
+    /// <summary>Shift + Right <paramref name="count"/> times: a leftward selection gives back that many characters.</summary>
+    public static void SendShiftRight(int count) => SendRepeated([NativeMethods.VK_LSHIFT], NativeMethods.VK_RIGHT, count);
+
+    /// <summary>Backspace <paramref name="count"/> times, in one batch.</summary>
+    public static void SendBackspace(int count) => SendRepeated([], NativeMethods.VK_BACK, count);
+
+    /// <summary><paramref name="key"/> <paramref name="count"/> times with <paramref name="held"/>
+    /// down throughout, in one batch.</summary>
+    private static void SendRepeated(int[] held, int key, int count)
     {
-        var inputs = new List<NativeMethods.INPUT>(count * 2 + 2) { KeyDown(NativeMethods.VK_LSHIFT) };
+        var inputs = new List<NativeMethods.INPUT>((count * 2) + (held.Length * 2));
+        inputs.AddRange(held.Select(KeyDown));
         for (int i = 0; i < count; i++)
         {
-            inputs.Add(KeyDown(NativeMethods.VK_LEFT));
-            inputs.Add(KeyUp(NativeMethods.VK_LEFT));
+            inputs.Add(KeyDown(key));
+            inputs.Add(KeyUp(key));
         }
 
-        inputs.Add(KeyUp(NativeMethods.VK_LSHIFT));
+        inputs.AddRange(held.Reverse().Select(KeyUp));
         Send([.. inputs]);
     }
 

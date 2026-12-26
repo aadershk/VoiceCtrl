@@ -15,12 +15,15 @@ import {
   MenuItem,
   SearchField,
 } from "../../design/components";
+import { HANDS_FREE } from "../../design/hotkeyCopy";
 import { useFlipList } from "../../design/motion";
+import { ChangesCard } from "../dictations/ChangesCard";
+import { StatsStrip } from "../dictations/StatsStrip";
 import { dayGroups, failedDetail, failedTitle, latestContext, matches, rowMeta, subtitleFor } from "../dictations/format";
 import { useDictations, useNow } from "../dictations/useDictations";
 import { useHub } from "../hubContext";
 import type { HubApi } from "../hubContext";
-import { screenById } from "../screens";
+import { rowDomId, screenById } from "../screens";
 import { ScreenHeader } from "./ScreenHeader";
 
 /** How long Copy reads "Copied" (research 10). */
@@ -50,12 +53,15 @@ function pasteToast(hub: HubApi, result: HubPasteResult, keys: readonly string[]
  */
 export function DictationsScreen() {
   const hub = useHub();
-  const { bridge, app, toast, confirm, go } = hub;
+  const { bridge, app, toast, confirm, go, isLanding } = hub;
   const view = useDictations(bridge);
   const now = useNow();
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  /** The Dictation whose changes are open under it, if any (4.1 · 19). */
+  const [changesFor, setChangesFor] = useState<string | null>(null);
+  const scrollToChanges = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { label } = screenById("dictations");
 
@@ -72,6 +78,21 @@ export function DictationsScreen() {
   const listed = searching ? all.filter((d) => matches(d, query)) : older;
   const groups = dayGroups(listed, now);
   useFlipList(listRef, [listed.map((d) => d.id).join()]);
+
+  // The pill's "See what changed" opens the Hub here with that Dictation as the landing row: its
+  // changes open, and come into view once they are drawn.
+  const landed = all.find((d) => d.hasOriginal && isLanding(d.id))?.id ?? null;
+  useEffect(() => {
+    if (landed === null) return;
+    setQuery("");
+    setChangesFor(landed);
+    scrollToChanges.current = landed;
+  }, [landed]);
+  useEffect(() => {
+    if (changesFor === null || scrollToChanges.current !== changesFor) return;
+    scrollToChanges.current = null;
+    document.getElementById(rowDomId(changesFor))?.scrollIntoView?.({ block: "center", behavior: "auto" });
+  }, [changesFor]);
 
   const header = (
     <ScreenHeader
@@ -133,7 +154,7 @@ export function DictationsScreen() {
     const count = all.length;
     const ok = await confirm({
       title: "Clear all Dictations?",
-      body: `This removes all ${count} ${count === 1 ? "Dictation" : "Dictations"} from this PC. It can't be undone. Your Dictionary, Snippets and Profiles stay.`,
+      body: `This removes all ${count} ${count === 1 ? "Dictation" : "Dictations"} from this PC and sets your words, time saved and speed back to zero. It can't be undone. Your Dictionary, Snippets and Style stay.`,
       confirmLabel: "Clear all",
     });
     if (!ok) return;
@@ -149,8 +170,13 @@ export function DictationsScreen() {
 
   async function restoreOriginal(item: DictationItem) {
     await bridge.call("dictations.restoreOriginal", { id: item.id });
-    toast("Original restored. This is what you said, before Smart cleanup.");
+    if (changesFor === item.id) setChangesFor(null);
+    toast(item.isRewrite ? "Original restored." : "Original restored. This is what you said, before Smart cleanup.");
   }
+
+  const toggleChanges = (item: DictationItem) => setChangesFor((open) => (open === item.id ? null : item.id));
+  const changesCard = (item: DictationItem) =>
+    item.hasOriginal && changesFor === item.id && <ChangesCard item={item} id={rowDomId(item.id)} onRestore={() => void restoreOriginal(item)} />;
 
   async function remove(item: DictationItem) {
     await bridge.call("dictations.delete", { id: item.id });
@@ -181,6 +207,7 @@ export function DictationsScreen() {
   return (
     <div className="hub-screen">
       {header}
+      {!searching && !keepNone && view.stats && view.stats.words > 0 && <StatsStrip stats={view.stats} />}
       {!searching && latest && (
         <LatestHero
           text={latest.text}
@@ -189,9 +216,11 @@ export function DictationsScreen() {
           copied={copied === "latest"}
           onPasteAgain={() => void pasteAgain(null)}
           onCopy={() => void copy(latest, "latest")}
-          onRestoreOriginal={latest.hasOriginal ? () => void restoreOriginal(latest) : undefined}
+          onSeeChanges={latest.hasOriginal ? () => toggleChanges(latest) : undefined}
+          changesOpen={changesFor === latest.id}
         />
       )}
+      {!searching && latest && changesCard(latest)}
       {!searching && view.failed.length > 0 && (
         <div className="dict-notices">
           {view.failed.map((failed) => (
@@ -220,7 +249,23 @@ export function DictationsScreen() {
                   <ListRow
                     flipKey={item.id}
                     primary={item.text}
-                    meta={rowMeta(item)}
+                    meta={
+                      item.hasOriginal ? (
+                        <>
+                          {rowMeta(item)} ·{" "}
+                          <button
+                            type="button"
+                            className="dict-changes-link"
+                            aria-expanded={changesFor === item.id}
+                            onClick={() => toggleChanges(item)}
+                          >
+                            See what changed
+                          </button>
+                        </>
+                      ) : (
+                        rowMeta(item)
+                      )
+                    }
                     actions={
                       <>
                         <IconButton
@@ -236,6 +281,7 @@ export function DictationsScreen() {
                       </>
                     }
                   />
+                  {changesCard(item)}
                 </Fragment>
               ))}
             </section>
@@ -258,7 +304,7 @@ export function DictationsScreen() {
           actions={<Button onClick={() => go("settings", "keep-dictations")}>Change in Settings</Button>}
         >
           You chose not to keep them, so nothing is stored on this PC. Paste Again still works for your latest
-          Transcription until VoiceCtrl quits.
+          Dictation until VoiceCtrl quits.
         </EmptyState>
       )}
       {!keepNone && all.length === 0 && (
@@ -270,7 +316,7 @@ export function DictationsScreen() {
           {talkKeys && talkKeys.length > 0 ? (
             <>
               Hold <b>{talkKeys.join(" + ")}</b> anywhere and speak, then let go. VoiceCtrl types it where your cursor is.
-              Or double-tap <b>{hotkey}</b> to bring up the bar and click it.
+              {` ${HANDS_FREE}`}
             </>
           ) : (
             <>

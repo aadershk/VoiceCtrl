@@ -91,10 +91,16 @@ internal sealed partial class OverlayHost
                     m.Result = MA_NOACTIVATE;
                     return;
 
-                // The host sizes the window for each monitor itself (OverlayHost.Place).
+                // The host sizes the window for each monitor itself (OverlayHost.Place), so a
+                // scale, resolution or taskbar change only tells it to do so again.
                 case WM_DPICHANGED:
                     m.Result = IntPtr.Zero;
+                    _owner.OnDisplayChanged();
                     return;
+                case Win32.WM_DISPLAYCHANGE:
+                case Win32.WM_SETTINGCHANGE when m.WParam == Win32.SPI_SETWORKAREA:
+                    _owner.OnDisplayChanged();
+                    break;
 
 #if DEBUG
                 case DebugToggleMessage:

@@ -10,9 +10,11 @@ public static class ElevationChecker
     /// case where UIPI silently drops our SendInput with no synchronous failure signal, so this
     /// must be checked before attempting injection rather than after.
     /// </summary>
-    public static bool IsForegroundWindowElevated()
+    public static bool IsForegroundWindowElevated() => IsWindowElevated(NativeMethods.GetForegroundWindow());
+
+    /// <summary>The same check for any window, such as a Dictation's start window.</summary>
+    public static bool IsWindowElevated(IntPtr hwnd)
     {
-        IntPtr hwnd = NativeMethods.GetForegroundWindow();
         if (hwnd == IntPtr.Zero)
         {
             return false;

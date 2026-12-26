@@ -78,6 +78,25 @@ public class PersonalizationStoreTests : IDisposable
         Assert.Equal(2, store.Dictionary.Count);
     }
 
+    [Fact]
+    public void NamesFromScreen_SpellOneDictation_AfterTheDictionary_AndNeverJoinIt()
+    {
+        var store = new PersonalizationStore(
+            Write("dictionary.txt", "Schiphol\nPriya\n"),
+            Write("snippets.txt", string.Empty),
+            Write("profiles.json", string.Empty));
+
+        store.UseScreenNames(["PRIYA", "Raghunathan"]);
+
+        // The user's own spelling wins over the screen's.
+        Assert.Equal(["Schiphol", "Priya", "Raghunathan"], store.DictationWords.Select(entry => entry.Word));
+        Assert.Equal(2, store.Dictionary.Count);
+
+        store.UseScreenNames([]);
+
+        Assert.Equal(2, store.DictationWords.Count);
+    }
+
     private string Write(string fileName, string contents)
     {
         string path = Path.Combine(_directory, fileName);

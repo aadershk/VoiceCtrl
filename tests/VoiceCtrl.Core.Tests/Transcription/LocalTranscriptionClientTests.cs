@@ -121,6 +121,19 @@ public class LocalTranscriptionClientTests
     }
 
     [Fact]
+    public void AQwen3AsrModel_IsConfiguredWithItsFrontendEncoderDecoderAndTokenizerFolder()
+    {
+        OfflineRecognizerConfig config = LocalTranscriptionClient.BuildRecognizerConfig(OfflineModels.Qwen3Asr, Path.Combine("m", "qwen3"), numThreads: 4);
+
+        Assert.Equal(Path.Combine("m", "qwen3", "conv_frontend.onnx"), config.ModelConfig.Qwen3Asr.ConvFrontend);
+        Assert.Equal(Path.Combine("m", "qwen3", "encoder.int8.onnx"), config.ModelConfig.Qwen3Asr.Encoder);
+        Assert.Equal(Path.Combine("m", "qwen3", "decoder.int8.onnx"), config.ModelConfig.Qwen3Asr.Decoder);
+        Assert.Equal(Path.Combine("m", "qwen3", "tokenizer"), config.ModelConfig.Qwen3Asr.Tokenizer);
+        Assert.Equal("", config.ModelConfig.Tokens);
+        Assert.Equal("", config.ModelConfig.Whisper.Encoder ?? "");
+    }
+
+    [Fact]
     public void AParakeetModel_KeepsTheTransducerSetup()
     {
         OfflineRecognizerConfig config = LocalTranscriptionClient.BuildRecognizerConfig(OfflineModels.European, Path.Combine("m", "v3"), numThreads: 2);
@@ -229,6 +242,29 @@ public class LocalTranscriptionClientTests
     }
 
     [Fact]
+    public async Task TheSpeechModel_LoadsWithOnnxRuntimesMemoryArenaOff()
+    {
+        using TestModelDirectory model = TestModelDirectory.CreateWithStubFiles();
+        OfflineRecognizerConfig seen = default;
+        using var client = new LocalTranscriptionClient(
+            BuildConfig(model.Variant),
+            recognizerFactory: config =>
+            {
+                seen = config;
+                return null!;
+            },
+            modelsRoot: model.Root);
+
+        await client.PrewarmConnectionAsync();
+
+        // sherpa-onnx reads "cpu:<file>"; the arena kept ~0.5 GB of a long Dictation's buffers (4.1 · 85).
+        string provider = seen.ModelConfig.Provider ?? "";
+        Assert.StartsWith("cpu:", provider);
+        string file = provider["cpu:".Length..];
+        Assert.Equal("EnableCpuMemArena=0", File.ReadAllText(file).Trim());
+    }
+
+    [Fact]
     public async Task OtherPacksNeverGetHotwordBias_EvenWithADictionary()
     {
         string root = Path.Combine(Path.GetTempPath(), $"voicectrl-test-models-{Guid.NewGuid():N}");
@@ -290,7 +326,6 @@ public class LocalTranscriptionClientTests
         LocalModelVariant = localModelVariant,
         LocalNumThreads = 1,
         CompressUpload = false,
-        SpokenPunctuation = false,
     };
 
     private static byte[] BuildSilentWavBytes()

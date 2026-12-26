@@ -62,6 +62,37 @@ public class AppKindsTests
         Assert.Equal(expected, AppKinds.Of("chrome", title));
     }
 
+    [Theory]
+    [InlineData("Inbox (3) - alex.doe@gmail.com - Gmail", AppKind.Email)]
+    [InlineData("Re: Slack invite - alex.doe@gmail.com - Gmail", AppKind.Email)]
+    [InlineData("(2) WhatsApp", AppKind.PersonalChat)]
+    [InlineData("launch (Channel) - Acme - Slack", AppKind.WorkChat)]
+    [InlineData("Telegram Web", AppKind.PersonalChat)]
+    [InlineData("Q3 plan - Google Docs", AppKind.Document)]
+    [InlineData("ChatGPT", AppKind.AiPrompt)]
+    [InlineData("Why I left Slack - Medium", AppKind.Other)]
+    [InlineData("(3) Feed | LinkedIn", AppKind.Other)]
+    public void Dia_IsKnownByTheSiteInItsTitle_WhichIsThePageTitleAlone(string title, AppKind expected)
+    {
+        // 4.1 · 67: Dia's window title has no " - Dia" after the page's, so its last part is the site.
+        Assert.Equal(expected, AppKinds.Of("Dia", title));
+    }
+
+    [Theory]
+    [InlineData("msedge", "Inbox (3) - alex.doe@gmail.com - Gmail", AppKind.Email)]
+    [InlineData("chrome", "Re: Slack invite - alex.doe@gmail.com - Gmail", AppKind.Email)]
+    [InlineData("msedge", "Mail - Alex Doe - Outlook", AppKind.Email)]
+    [InlineData("chrome", "(2) WhatsApp", AppKind.PersonalChat)]
+    [InlineData("msedge", "Chat | Sarah Lee | Microsoft Teams", AppKind.WorkChat)]
+    [InlineData("chrome", "Messenger | Facebook", AppKind.PersonalChat)]
+    [InlineData("chrome", "Q3 plan - Google Docs", AppKind.Document)]
+    [InlineData("chrome", "Why I left Slack - Medium", AppKind.Other)]
+    public void AnInstalledSiteOrAppWindow_IsKnownByTheSiteNameThatEndsItsTitle(string processName, string title, AppKind expected)
+    {
+        // 4.1 · 72: an installed site or `--app` window has no browser name after the site's.
+        Assert.Equal(expected, AppKinds.Of(processName, title));
+    }
+
     [Fact]
     public void AWindowTitle_IsIgnoredOutsideABrowser()
     {

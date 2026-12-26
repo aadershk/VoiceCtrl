@@ -23,6 +23,7 @@
   --hover: rgba(34, 29, 24, .05);
   --btn: #221D18;
   --btn-ink: #FFFCF7;
+  --btn-hover: #37322C;
   --tile: #16171C;
   --coral: #F0472B;
   --warn-bg: #FDF1DC;
@@ -61,6 +62,8 @@
   --hover: rgba(237, 238, 242, .05);
   --btn: #F0472B;
   --btn-ink: #16171C;
+  /* Lighter, not faded: faded over the dark ground the ink drops to 3.8:1 (4.1 · 53). */
+  --btn-hover: #F25940;
   --tile: #EDEEF2;
   --coral: #F0472B;
   --warn-bg: #0F1013;

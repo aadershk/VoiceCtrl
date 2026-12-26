@@ -179,7 +179,7 @@ public sealed class OnlineAccessTests
         string report = DiagnosticsReport.Build(new DiagnosticsFacts(
             "4.0.0", "Windows", null, new UserSettings { Transcription = new TranscriptionSection { Provider = OnlineProvider.Nvidia } },
             OnlinePresets.For(OnlineProvider.Nvidia, new OtherProviderSettings()), [OnlineProvider.Nvidia, OnlineProvider.Gemini],
-            TypeSafeKeySaved: false, PasteAgainTaken: false, DictionaryTerms: 0, Snippets: 0, Profiles: 0, KeptDictations: 0,
+            PasteAgainTaken: false, DictionaryTerms: 0, Snippets: 0, Profiles: 0, KeptDictations: 0,
             LogLines: [$"INFO Online Dictation (NVIDIA): sent with Authorization: Bearer {NvidiaKey}", $"key {NvidiaKey} in an error"],
             CreatedAt: DateTimeOffset.Now), scrubber);
 

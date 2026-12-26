@@ -20,8 +20,15 @@ public class SmartCleanupGateTests
         Assert.False(SmartCleanupGate.ShouldRun("So we need to ship the report on Friday.", Context("verbatim")));
 
     [Fact]
-    public void AFluentSentence_AtStandard_SkipsTheModel() =>
-        Assert.False(SmartCleanupGate.ShouldRun("We need to ship the report on Friday afternoon.", Context()));
+    public void AFluentSentence_AtLight_SkipsTheModel() =>
+        Assert.False(SmartCleanupGate.ShouldRun("We need to ship the report on Friday afternoon.", Context("light")));
+
+    // 4.1 · 86: a grammar slip reads as fluent to every rule, so Clean always asks the model.
+    [Theory]
+    [InlineData("We need to ship the report on Friday afternoon.")]
+    [InlineData("The reports from last week is still not ready so we needs more time.")]
+    public void AFluentSentence_AtClean_ReachesTheModelForItsGrammar(string text) =>
+        Assert.True(SmartCleanupGate.ShouldRun(text, Context()));
 
     // ---- Ticket 55
 
@@ -35,11 +42,11 @@ public class SmartCleanupGateTests
 
     [Fact]
     public void AShortFluentSentenceInADocument_SkipsTheModel() =>
-        Assert.False(SmartCleanupGate.ShouldRun("We need to ship the report on Friday afternoon.", Context(formatting: FormattingHintMapper.For(AppKind.Document))));
+        Assert.False(SmartCleanupGate.ShouldRun("We need to ship the report on Friday afternoon.", Context("light", FormattingHintMapper.For(AppKind.Document))));
 
     [Fact]
     public void ALongerTextElsewhere_StillSkipsTheModel() =>
-        Assert.False(SmartCleanupGate.ShouldRun(LongFluentText, Context()));
+        Assert.False(SmartCleanupGate.ShouldRun(LongFluentText, Context("light")));
 
     [Theory]
     [InlineData("So, quick update on the launch. The build is done.")]
@@ -75,11 +82,11 @@ public class SmartCleanupGateTests
             Context(formatting: FormattingHintMapper.ResolveExplicit(AppProfile.Prose))));
 
     // Ticket 55: the greeting and sign-off lines, and a chat's lines, are set in code (PasteLayout),
-    // so a short email or chat message with nothing else to do no longer waits for the model.
+    // so at Light a short email or chat message with nothing else to do no longer waits for the model.
 
     [Fact]
     public void AShortEmail_IsLaidOutInCodeAlone() =>
-        Assert.False(SmartCleanupGate.ShouldRun("Hi Sarah, can we move the call to Friday? Thanks, Alex.", Context(email: true)));
+        Assert.False(SmartCleanupGate.ShouldRun("Hi Sarah, can we move the call to Friday? Thanks, Alex.", Context("light", email: true)));
 
     [Fact]
     public void ALongerEmail_ReachesTheModelForItsParagraphs() =>
@@ -88,7 +95,7 @@ public class SmartCleanupGateTests
     [Fact]
     public void AShortChatMessage_IsLaidOutInCodeAlone() =>
         Assert.False(SmartCleanupGate.ShouldRun(
-            "Sounds good. I will be there in five minutes.", Context(formatting: FormattingHintMapper.ResolveExplicit(AppProfile.Prose))));
+            "Sounds good. I will be there in five minutes.", Context("light", FormattingHintMapper.ResolveExplicit(AppProfile.Prose))));
 
     [Fact]
     public void AnAiPrompt_AlwaysReachesTheModel_ForTheItemsItMayList() =>
@@ -103,4 +110,14 @@ public class SmartCleanupGateTests
     public void AStructuredFormattingHint_RunsTheModel() =>
         Assert.True(SmartCleanupGate.ShouldRun(
             "We need to ship the report on Friday afternoon.", Context(formatting: "Use bullet points for lists.")));
+
+    [Fact]
+    public void OnlyGrammar_IsWhatCleanAsksForAFluentSentence()
+    {
+        Assert.True(SmartCleanupGate.ForGrammarOnly("We need to ship the report on Friday afternoon.", Context()));
+        Assert.False(SmartCleanupGate.ForGrammarOnly("Send it to John, actually, make that Sarah, by Friday.", Context()));
+        Assert.False(SmartCleanupGate.ForGrammarOnly("We need to ship the report on Friday afternoon.", Context("aggressive")));
+        Assert.False(SmartCleanupGate.ForGrammarOnly("We need to ship the report on Friday afternoon.", Context("light")));
+        Assert.False(SmartCleanupGate.ForGrammarOnly("Sounds good.", Context()));
+    }
 }

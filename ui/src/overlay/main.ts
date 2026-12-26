@@ -56,6 +56,12 @@ const overlay = createOverlay(stage, {
       case "undo":
         send(bridge.call("overlay.undo", { failedId: action.failedId }));
         break;
+      case "seeChanges":
+        send(bridge.call("overlay.seeChanges", { dictationId: action.dictationId }));
+        break;
+      case "answerPricier":
+        send(bridge.call("overlay.answerPricier", { allow: action.allow }));
+        break;
     }
   },
   reportHitRect: (rect) => send(bridge.call("overlay.hitRect", rect)),

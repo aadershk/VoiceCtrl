@@ -19,7 +19,7 @@ internal sealed class AppCommands(
     {
         dispatcher.Handle<AppReady, AppSnapshot>(_ =>
             Task.FromResult(new AppSnapshot(appearance.Theme, appearance.Preference, appearance.ReducedMotion, Version, status.Current,
-                UpdateCard.Visible(settings.Current.App, clock()))));
+                UpdateCard.Visible(settings.Current.App, clock()), UpdateCard.VisibleNote(settings.Current.App, clock()))));
 
         // Saving raises AppChanged, and SurfaceAppearance then tells every open surface (this one too).
         dispatcher.Handle<SetTheme>(args =>

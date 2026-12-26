@@ -4,7 +4,21 @@ VoiceCtrl is licensed under the MIT License (see `LICENSE`).
 It bundles, or downloads on first use, the following third-party components,
 which carry their own license terms.
 
-## Parakeet-TDT-0.6B-v2 (offline speech recognition model)
+## Parakeet Unified EN 0.6B (offline speech recognition, English)
+
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License.
+
+- **License:** [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/)
+- **Original model:** [NVIDIA Parakeet Unified EN 0.6B](https://huggingface.co/nvidia/parakeet-unified-en-0.6b)
+- **Distributed files:** the INT8 ONNX conversion at
+  [csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming](https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming)
+  (format conversion and quantisation only), pinned to an exact revision and checked against a SHA-256
+
+Not bundled with this repository or its releases. Downloaded once, on first
+use of Offline mode, directly from Hugging Face to
+`%LocalAppData%\VoiceCtrl\models\`. English since 4.1.
+
+## Parakeet-TDT-0.6B-v2 (offline speech recognition model, English in 4.0)
 
 - **License:** [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
 - **Original model:** [NVIDIA Parakeet-TDT-0.6B-v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
@@ -12,11 +26,22 @@ which carry their own license terms.
   [csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8)
   (format conversion only; no change to model weights or behavior)
 
-Not bundled with this repository or its releases. Downloaded once, on first
-use of Offline mode, directly from Hugging Face to
-`%LocalAppData%\VoiceCtrl\models\`.
+Not bundled. Since 4.1 it is no longer downloaded; an install that already has it keeps running it
+until the user takes the newer English model in Settings.
 
-## Parakeet-TDT-0.6B-v3 (offline speech recognition, European language pack)
+## Parakeet Ultra (offline speech recognition, European language pack)
+
+- **License:** [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
+- **Original model:** [moondream/parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) by Moondream,
+  post-trained from [NVIDIA Parakeet-TDT-0.6B-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0)
+- **Distributed files:** the INT8 ONNX conversion at
+  [leogaudin/sherpa-onnx-nemo-parakeet-ultra-int8](https://huggingface.co/leogaudin/sherpa-onnx-nemo-parakeet-ultra-int8)
+  (format conversion and quantisation only), pinned to an exact revision and checked against a SHA-256
+
+Not bundled. Downloaded only if the user picks the European pack in Settings, directly from
+Hugging Face to `%LocalAppData%\VoiceCtrl\models\`.
+
+## Parakeet-TDT-0.6B-v3 (offline speech recognition, European language pack in 4.0)
 
 - **License:** [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
 - **Original model:** [NVIDIA Parakeet-TDT-0.6B-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
@@ -24,8 +49,8 @@ use of Offline mode, directly from Hugging Face to
   [csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8)
   (format conversion only; no change to model weights or behavior)
 
-Not bundled. Downloaded only if the user picks the European pack in Settings, directly from
-Hugging Face to `%LocalAppData%\VoiceCtrl\models\`.
+Not bundled. Since 4.1 it is no longer downloaded; an install that already has it keeps running it
+until the user takes Parakeet Ultra in Settings.
 
 ## Whisper large-v3-turbo (offline speech recognition, All languages pack)
 
@@ -60,6 +85,26 @@ A copy of the Apache License 2.0 is available at the link above. The runtime pac
 
 Not bundled with this repository or its releases. One of them is downloaded when
 Smart cleanup is set up, directly from Hugging Face to `%LocalAppData%\VoiceCtrl\models\`.
+Since 4.1, Qwen3-1.7B is no longer downloaded; an install that already has it keeps running it.
+
+## Gemma 4 language model (Smart cleanup, Standard)
+
+- **License:** [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- **Original model:** [Gemma 4 E2B-it](https://huggingface.co/google/gemma-4-E2B-it) by Google DeepMind
+- **Distributed file:** the Q4_K_M GGUF quantisation at
+  [unsloth/gemma-4-E2B-it-GGUF](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF)
+  (format conversion and quantisation only), pinned to an exact revision and checked against a SHA-256
+
+Not bundled with this repository or its releases. Downloaded when Smart cleanup is set up with the
+Standard model, directly from Hugging Face to `%LocalAppData%\VoiceCtrl\models\`.
+
+Downloaded with it, its drafter (multi-token prediction, for faster writing):
+
+- **License:** [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- **Original model:** [Gemma 4 E2B-it assistant](https://huggingface.co/google/gemma-4-E2B-it-assistant) by Google DeepMind
+- **Distributed file:** the Q8_0 GGUF at
+  [AtomicChat/gemma-4-E2B-it-assistant-GGUF](https://huggingface.co/AtomicChat/gemma-4-E2B-it-assistant-GGUF)
+  (format conversion and quantisation only), pinned to an exact revision and checked against a SHA-256
 
 ## llama.cpp (runs the Smart cleanup language model)
 
@@ -200,4 +245,6 @@ model misheard and are never sent anywhere.
 - **Music:** "Happy Beats & Business Moves Vol. 10" by Sascha Ende,
   [ende.app](https://ende.app/en/song/12875-happy-beats-business-moves-vol-10), licensed under
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Trimmed and faded for the video.
-- **Sound effects:** [Kenney](https://kenney.nl) (CC0) and Keyboard Soundpack #1 by unicae_games (CC0).
+- **Sound effects:** [Kenney](https://kenney.nl) (CC0).
+- **Fonts in the video's source:** Sora, Public Sans and Newsreader, under the
+  [SIL Open Font License 1.1](https://openfontlicense.org).

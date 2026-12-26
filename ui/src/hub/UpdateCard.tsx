@@ -4,6 +4,8 @@ import { enter, isFirstPaint } from "../design/motion";
 
 export interface UpdateCardProps {
   version: string;
+  /** What the update changed on this PC (4.1 · 79), said in place of the usual hint; null for none. */
+  note: string | null;
   /** ✕ */
   onDismiss: () => void;
   /** Opens the release on GitHub; the card goes too. */
@@ -15,7 +17,7 @@ export interface UpdateCardProps {
  * update was installed. It enters with the standard enter once the Hub's first frame is up, so it
  * is noticed without flashing in with the page (§10 rule 7).
  */
-export function UpdateCard({ version, onDismiss, onWhatsNew }: UpdateCardProps) {
+export function UpdateCard({ version, note, onDismiss, onWhatsNew }: UpdateCardProps) {
   const ref = useRef<HTMLElement>(null);
   const [shown, setShown] = useState(() => !isFirstPaint());
 
@@ -41,7 +43,7 @@ export function UpdateCard({ version, onDismiss, onWhatsNew }: UpdateCardProps) 
         <Icon name="gift" size={16} />
         <div className="hub-updated-text">
           <span className="hub-updated-title">Updated to {version}</span>
-          <span className="hub-updated-hint">Installed when VoiceCtrl started</span>
+          <span className="hub-updated-hint">{note ?? "Installed when VoiceCtrl started"}</span>
         </div>
         <IconButton icon="close" label="Dismiss" size="sm" className="hub-updated-close" onClick={onDismiss} />
       </div>

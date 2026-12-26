@@ -7,6 +7,7 @@ using VoiceCtrl.Core.Hotkey;
 using VoiceCtrl.Core.Online;
 using VoiceCtrl.Core.Overlay;
 using VoiceCtrl.Core.Personalization;
+using VoiceCtrl.Core.Rewrite;
 using VoiceCtrl.Core.Setup;
 using VoiceCtrl.Core.Status;
 using VoiceCtrl.Core.Transcription;
@@ -40,10 +41,12 @@ namespace VoiceCtrl.Core.Bridge;
         typeof(CamelCaseEnumConverter<RetryOutcome>),
         typeof(CamelCaseEnumConverter<TranscriptionModePreference>),
         typeof(CamelCaseEnumConverter<OfflinePack>),
-        typeof(CamelCaseEnumConverter<SmartCleanupTier>),
         typeof(CamelCaseEnumConverter<ApiKeyState>),
+        typeof(CamelCaseEnumConverter<ModelCheck>),
+        typeof(CamelCaseEnumConverter<UsedUpReason>),
         typeof(CamelCaseEnumConverter<UpdateState>),
         typeof(CamelCaseEnumConverter<DictionaryEditError>),
+        typeof(CamelCaseEnumConverter<LearnedSource>),
         typeof(CamelCaseEnumConverter<SnippetEditError>),
         typeof(CamelCaseEnumConverter<ImportOutcome>),
         typeof(CamelCaseEnumConverter<ExportOutcome>),
@@ -53,6 +56,7 @@ namespace VoiceCtrl.Core.Bridge;
         typeof(CamelCaseEnumConverter<TrayCorner>),
         typeof(CamelCaseEnumConverter<OnlineProvider>),
         typeof(CamelCaseEnumConverter<AudioInput>),
+        typeof(CamelCaseEnumConverter<SavedRewriteEditError>),
     ])]
 [JsonSerializable(typeof(AppSnapshot))]
 [JsonSerializable(typeof(AppReady))]
@@ -74,6 +78,9 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(StopModelDownload))]
 [JsonSerializable(typeof(FinishSetup))]
 [JsonSerializable(typeof(ModelDownloadChanged))]
+[JsonSerializable(typeof(StartTry))]
+[JsonSerializable(typeof(StopTry))]
+[JsonSerializable(typeof(SetupTried))]
 [JsonSerializable(typeof(ModelDownloadStatus))]
 [JsonSerializable(typeof(DictationSettingsView))]
 [JsonSerializable(typeof(GetDictationSettings))]
@@ -82,11 +89,23 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(ClearRewriteKey))]
 [JsonSerializable(typeof(ClearTriggerKey))]
 [JsonSerializable(typeof(SetPressEnter))]
+[JsonSerializable(typeof(SetSpokenSymbols))]
+[JsonSerializable(typeof(SetLearnWords))]
+[JsonSerializable(typeof(SetNamesFromScreen))]
+[JsonSerializable(typeof(SetPasteWhereIStarted))]
 [JsonSerializable(typeof(SetMuteOtherAudio))]
 [JsonSerializable(typeof(KeyCaptureOutcome))]
 [JsonSerializable(typeof(CaptureKey))]
 [JsonSerializable(typeof(CancelKeyCapture))]
 [JsonSerializable(typeof(KeyCaptureHint))]
+[JsonSerializable(typeof(SavedRewriteKey))]
+[JsonSerializable(typeof(SavedRewriteView))]
+[JsonSerializable(typeof(SavedRewriteSaveResult))]
+[JsonSerializable(typeof(SaveSavedRewrite))]
+[JsonSerializable(typeof(RemoveSavedRewrite))]
+[JsonSerializable(typeof(RestoreSavedRewrite))]
+[JsonSerializable(typeof(SavedRewriteKeyCapture))]
+[JsonSerializable(typeof(CaptureSavedRewriteKey))]
 [JsonSerializable(typeof(MicrophoneDevice))]
 [JsonSerializable(typeof(MicrophonesView))]
 [JsonSerializable(typeof(GetMicrophones))]
@@ -108,6 +127,8 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(UndoFromOverlay))]
 [JsonSerializable(typeof(DismissFromOverlay))]
 [JsonSerializable(typeof(OpenKeySettings))]
+[JsonSerializable(typeof(SeeChangesFromOverlay))]
+[JsonSerializable(typeof(AnswerPricierFromOverlay))]
 [JsonSerializable(typeof(OverlayLayout))]
 [JsonSerializable(typeof(GetOverlayLayout))]
 [JsonSerializable(typeof(OverlayLayoutChanged))]
@@ -141,23 +162,25 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(RemoveOnlineKey))]
 [JsonSerializable(typeof(SetOtherProvider))]
 [JsonSerializable(typeof(OtherProviderSaved))]
+[JsonSerializable(typeof(ListNewerModels))]
+[JsonSerializable(typeof(NewerModels))]
+[JsonSerializable(typeof(PickModel))]
+[JsonSerializable(typeof(ModelPicked))]
 [JsonSerializable(typeof(PickOfflinePack))]
 [JsonSerializable(typeof(CancelOfflinePack))]
-[JsonSerializable(typeof(SmartCleanupPackInfo))]
+[JsonSerializable(typeof(SpeechModelOffer))]
+[JsonSerializable(typeof(AcceptSpeechModelOffer))]
+[JsonSerializable(typeof(DismissSpeechModelOffer))]
+[JsonSerializable(typeof(DismissOnlineSuggestion))]
 [JsonSerializable(typeof(SetSmartCleanup))]
-[JsonSerializable(typeof(PickSmartCleanup))]
+[JsonSerializable(typeof(RetrySmartCleanup))]
 [JsonSerializable(typeof(CancelSmartCleanup))]
 [JsonSerializable(typeof(RemoveSmartCleanup))]
-[JsonSerializable(typeof(GetSuggestionSettings))]
-[JsonSerializable(typeof(SuggestionSettingsView))]
-[JsonSerializable(typeof(SuggestionSettingsChanged))]
-[JsonSerializable(typeof(SetSuggestWords))]
-[JsonSerializable(typeof(SaveTypeSafeKey))]
-[JsonSerializable(typeof(RemoveTypeSafeKey))]
 [JsonSerializable(typeof(UpdateView))]
 [JsonSerializable(typeof(GeneralSettingsView))]
 [JsonSerializable(typeof(GetGeneralSettings))]
 [JsonSerializable(typeof(GeneralSettingsChanged))]
+[JsonSerializable(typeof(SettingsSaveFailed))]
 [JsonSerializable(typeof(SetSoundCues))]
 [JsonSerializable(typeof(PlaySoundCues))]
 [JsonSerializable(typeof(SetOverlayDock))]
@@ -165,7 +188,6 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(KeepDictationsImpact))]
 [JsonSerializable(typeof(PreviewKeepDictations))]
 [JsonSerializable(typeof(SetKeepDictations))]
-[JsonSerializable(typeof(SetEngineRecord))]
 [JsonSerializable(typeof(OpenDataFolder))]
 [JsonSerializable(typeof(CopyDiagnosticsResult))]
 [JsonSerializable(typeof(CopyDiagnostics))]
@@ -197,11 +219,6 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(RestoreSnippet))]
 [JsonSerializable(typeof(ImportSnippets))]
 [JsonSerializable(typeof(ExportSnippets))]
-[JsonSerializable(typeof(GetDictionarySuggestions))]
-[JsonSerializable(typeof(SuggestionsView))]
-[JsonSerializable(typeof(DictionarySuggestion))]
-[JsonSerializable(typeof(AddDictionarySuggestion))]
-[JsonSerializable(typeof(IgnoreDictionarySuggestion))]
 [JsonSerializable(typeof(ProfileEntry))]
 [JsonSerializable(typeof(ProfileList))]
 [JsonSerializable(typeof(ListProfiles))]
@@ -218,7 +235,6 @@ namespace VoiceCtrl.Core.Bridge;
 [JsonSerializable(typeof(StyleView))]
 [JsonSerializable(typeof(GetStyle))]
 [JsonSerializable(typeof(SetStyle))]
-[JsonSerializable(typeof(SetStyleName))]
 [JsonSerializable(typeof(MoveStyleApp))]
 [JsonSerializable(typeof(TrayOpening))]
 [JsonSerializable(typeof(PlaceTrayFlyout))]

@@ -8,6 +8,10 @@ public enum AppStatusKind
     Paused,
     NoMicrophone,
     ApiKeyNotWorking,
+
+    /// <summary>The chosen provider is out of credit or of today's requests (4.1 · 83):
+    /// "Gemini credit used up", "Gemini daily limit reached".</summary>
+    OnlineUsedUp,
 }
 
 /// <summary>
@@ -21,12 +25,15 @@ public enum AppStatusKind
 /// <param name="OfflineFallback">With <see cref="AppStatusKind.ApiKeyNotWorking"/>: Auto Mode
 /// is using Offline meanwhile. False in Online Mode, where Dictations fail until it's fixed.</param>
 /// <param name="Provider">The chosen Online provider's name ("Gemini", "NVIDIA"), for "NVIDIA key not working".</param>
-public sealed record AppStatus(AppStatusKind Kind, string Hotkey, bool Paused, bool OfflineFallback, IReadOnlyList<string>? TalkKeys = null, string Provider = "Gemini")
+/// <param name="UsedUp">With <see cref="AppStatusKind.OnlineUsedUp"/>: why, and until when.</param>
+public sealed record AppStatus(
+    AppStatusKind Kind, string Hotkey, bool Paused, bool OfflineFallback, IReadOnlyList<string>? TalkKeys = null, string Provider = "Gemini",
+    UsedUp? UsedUp = null)
 {
     // A list compares by reference in a record, which would make every refresh look like a change.
     public bool Equals(AppStatus? other) =>
         other is not null && Kind == other.Kind && Hotkey == other.Hotkey && Paused == other.Paused
-        && OfflineFallback == other.OfflineFallback && Provider == other.Provider
+        && OfflineFallback == other.OfflineFallback && Provider == other.Provider && UsedUp == other.UsedUp
         && (TalkKeys is null ? other.TalkKeys is null : other.TalkKeys is not null && TalkKeys.SequenceEqual(other.TalkKeys));
 
     public override int GetHashCode() => HashCode.Combine(Kind, Hotkey, Paused, OfflineFallback, TalkKeys?.Count);

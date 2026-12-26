@@ -128,7 +128,8 @@ internal sealed class DictationsCommands : IDisposable
         _dictation.History.Entries,
         _dictation.Controller.FailedDictations,
         _dictation.Controller.CanRetryOffline,
-        _settings.Current.Dictation.PasteAgain.Chips);
+        _settings.Current.Dictation.PasteAgain.Chips,
+        _dictation.History.Totals);
 
     private DictationRecord? Find(Guid id) => _dictation.History.Entries.FirstOrDefault(r => r.Id == id);
 
@@ -158,7 +159,7 @@ internal sealed class DictationsCommands : IDisposable
         {
             InjectionResult.Injected => HubPasteOutcome.Pasted,
             InjectionResult.ClipboardOnlyElevatedTarget => HubPasteOutcome.Copied,
-            InjectionResult.Failed => HubPasteOutcome.Failed,
+            InjectionResult.Failed or InjectionResult.NotLanded => HubPasteOutcome.Failed,
             _ => HubPasteOutcome.Busy,
         };
         return new HubPasteResult(outcome, app);

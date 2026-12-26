@@ -24,7 +24,6 @@ namespace VoiceCtrl.Tools.SmartCleanupBench;
 internal static class EmailBench
 {
     private const string App = "outlook";
-    private const string YourName = "Alex Kim";
 
     public static async Task<int> RunAsync(Dictionary<string, string> options)
     {
@@ -35,7 +34,22 @@ internal static class EmailBench
 
         string engine;
         List<EmailRow> rows;
-        if (options.TryGetValue("online", out string? onlineAudio))
+        if (options.TryGetValue("rescore", out string? rowsPath))
+        {
+            // A saved run scored again (the scoring changed), with no model called.
+            List<EmailRow> saved = JsonSerializer.Deserialize<List<EmailRow>>(File.ReadAllText(rowsPath))!;
+            Dictionary<string, EmailCase> byId = cases.ToDictionary(c => c.Id);
+            engine = "rescored from " + Path.GetFileName(rowsPath);
+            rows = saved.Select(r =>
+            {
+                EmailRequest? request = r.Recognised ? new EmailRequest(r.Transcript, r.Recipient) : null;
+                return Row(byId[r.Id], r.Transcript, request, r.Email, r.TranscribeMs) with
+                {
+                    WriteMs = r.WriteMs, RefusedBody = r.RefusedBody, Verdict = r.Verdict,
+                };
+            }).ToList();
+        }
+        else if (options.TryGetValue("online", out string? onlineAudio))
         {
             OnlineBench online = OnlineBench.From(options);
             engine = online.Describe + ": hears the instruction, writes the body";
@@ -44,7 +58,7 @@ internal static class EmailBench
         else if (options.TryGetValue("models", out string? packs))
         {
             string? audio = options.GetValueOrDefault("audio");
-            engine = audio is null ? "Offline from the words (Qwen3-4B writes)" : "Offline from a recording (Parakeet hears the instruction, Qwen3-4B writes)";
+            engine = audio is null ? "Offline from the words (Gemma 4 E2B writes)" : "Offline from a recording (Parakeet hears the instruction, Gemma 4 E2B writes)";
             rows = await RunOfflineAsync(cases, packs, options.GetValueOrDefault("speech"), audio);
         }
         else
@@ -67,11 +81,11 @@ internal static class EmailBench
     private static PromptContext Context() =>
         GeminiPrompt.ContextFor(null, App, new PromptDefaults(CleanupLevels.Standard, ToneAwareness: true, [], [], Styles: Styles()));
 
-    private static StyleSettings Styles() => new() { YourName = YourName };
+    private static StyleSettings Styles() => new();
 
     private static async Task<List<EmailRow>> RunOfflineAsync(List<EmailCase> cases, string packsRoot, string? speechRoot, string? audioFolder)
     {
-        SettingsStore settings = SettingsStore.InMemory(new UserSettings { Transcription = new TranscriptionSection { SmartCleanupTier = SmartCleanupTier.Better } });
+        SettingsStore settings = SettingsStore.InMemory(new UserSettings());
         var packs = new SmartCleanupPackManager(settings, packsRoot, (_, _, _) => Task.CompletedTask, () => Task.CompletedTask, () => TimeSpan.Zero);
         using var smartCleanup = new SmartCleanupService(settings, packs, 8);
         if (!smartCleanup.IsAvailable)
@@ -87,7 +101,7 @@ internal static class EmailBench
             builtInVocabulary: () => BuiltInVocabulary.Shared,
             styles: Styles);
         var writer = new EmailWriter(
-            Context, Styles, PersonalizationStore.Empty, () => TranscriptionModePreference.Offline,
+            Context, PersonalizationStore.Empty, () => TranscriptionModePreference.Offline,
             new NoOnline(), new LocalEmailBodyWriter(smartCleanup), new ApiKeyHealth());
 
         Stopwatch load = Stopwatch.StartNew();
@@ -119,7 +133,7 @@ internal static class EmailBench
     {
         VoiceCtrl.Core.Rewrite.IRewriteClient client = online.Rewriter();
         using var writer = new EmailWriter(
-            Context, Styles, PersonalizationStore.Empty, () => TranscriptionModePreference.Online,
+            Context, PersonalizationStore.Empty, () => TranscriptionModePreference.Online,
             online.EmailWriter(), new NoOnline(), new ApiKeyHealth());
         bool gemini = online.Endpoint.Provider == VoiceCtrl.Core.Online.OnlineProvider.Gemini;
         TimeSpan pace = TimeSpan.FromSeconds(gemini ? 7 : 1);
@@ -188,8 +202,36 @@ internal static class EmailBench
             (false, false) => "edit, kept",
         };
 
-        return new EmailRow(c.Id, c.Label, c.Hard, c.Text, transcript, recognised, c.Recipient, request?.Recipient, recipientOk, email, verdict, transcribeMs);
+        return new EmailRow(c.Id, c.Label, c.Hard, c.Text, transcript, recognised, c.Recipient, request?.Recipient, recipientOk, email, verdict, transcribeMs)
+        {
+            Keep = c.Keep,
+            // Judged against what the writer was given: a phrase the speech model already changed
+            // ("5 or so" heard as "5:00 or so") is the hearing's doing, not the email's.
+            Lost = email is null
+                ? []
+                : c.Keep.Where(phrase => Plain(transcript).Contains(Plain(phrase), StringComparison.Ordinal) &&
+                                         !Plain(email).Contains(Plain(phrase), StringComparison.Ordinal)).ToList(),
+            AddedClock = email is not null && Clock().IsMatch(email) && !Clock().IsMatch(transcript),
+        };
     }
+
+    /// <summary>Lower case, no full stops, no ":00", single spaces, one word for a hedge: "3 p.m." and
+    /// "3pm", "around 11" and "approximately 11" read the same. A hedge swapped for another keeps the
+    /// meaning; a hedge dropped or a time made exact does not.</summary>
+    private static string Plain(string text)
+    {
+        string plain = text.ToLowerInvariant().Replace(".", string.Empty).Replace(":00", string.Empty);
+        plain = System.Text.RegularExpressions.Regex.Replace(plain, @"\b(?:around|about|approximately|roughly|circa)\b", "about");
+        plain = System.Text.RegularExpressions.Regex.Replace(plain, @"(\d)\s?([ap]m)\b", "$1 $2");
+        string[] numbers = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+        plain = System.Text.RegularExpressions.Regex.Replace(
+            plain, @"\b(?:" + string.Join('|', numbers) + @")\b", match => (Array.IndexOf(numbers, match.Value) + 1).ToString());
+        return System.Text.RegularExpressions.Regex.Replace(plain, @"\s+", " ");
+    }
+
+    /// <summary>"11 a.m.", "3pm", "o'clock": a time made exact.</summary>
+    private static System.Text.RegularExpressions.Regex Clock() =>
+        new(@"\d\s?[ap]\.?m\b|\bo'?clock\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>"the team" and "team", "Dr. Patel" and "Dr Patel" are the same recipient.</summary>
     private static bool SameRecipient(string? want, string? got) =>
@@ -225,7 +267,7 @@ internal static class EmailBench
         sb.AppendLine($"# Email request bench: {engine}");
         sb.AppendLine();
         sb.AppendLine($"Cases: `{casesName}`, {requests.Count} requests and {edits.Count} edits, each said with the Rewrite key and " +
-                      $"nothing selected in Outlook (Email Style Formal, Your name \"{YourName}\"). Dictated emails are not run: plain " +
+                      $"nothing selected in Outlook (Email Style Formal). Dictated emails are not run: plain " +
                       "dictation is never read for requests.");
         sb.AppendLine();
         sb.AppendLine("| | cases | wrong | rate |");
@@ -237,6 +279,13 @@ internal static class EmailBench
         {
             double[] ms = requests.Where(r => r.WriteMs > 0).Select(r => (double)r.WriteMs).OrderBy(x => x).ToArray();
             sb.AppendLine($"| recognised request written / refused (nothing pasted) | {written + fellBack} | {fellBack} | write p50 {Pct(ms, 0.5):0} ms, p95 {Pct(ms, 0.95):0} ms, max {ms[^1]:0} ms |");
+        }
+
+        List<EmailRow> keeping = requests.Where(r => r.Email is not null && r.Keep.Count > 0).ToList();
+        if (keeping.Count > 0)
+        {
+            sb.AppendLine($"| written email that changed the speaker's wording (\"around 11\" made \"11 a.m.\") | {keeping.Count} | " +
+                          $"{keeping.Count(r => r.Lost.Count > 0)} | added a.m./p.m./o'clock: {keeping.Count(r => r.AddedClock)} |");
         }
 
         sb.AppendLine();
@@ -256,7 +305,10 @@ internal static class EmailBench
         foreach (EmailRow r in rows.Where(r => r.Recognised))
         {
             sb.AppendLine();
-            sb.AppendLine($"**{r.Id}** ({r.Verdict}, {r.WriteMs} ms): \"{r.Transcript}\"");
+            string changed = r.Lost.Count == 0 && !r.AddedClock
+                ? string.Empty
+                : $", CHANGED WORDING: {string.Join("; ", r.Lost.Select(p => $"lost \"{p}\"").Concat(r.AddedClock ? ["added a clock time"] : []))}";
+            sb.AppendLine($"**{r.Id}** ({r.Verdict}, {r.WriteMs} ms{changed}): \"{r.Transcript}\"");
             sb.AppendLine("```text");
             sb.AppendLine(r.Email ?? (r.RefusedBody is null ? "(not written)" : "(refused; the body was:)\n" + r.RefusedBody));
             sb.AppendLine("```");
@@ -286,6 +338,9 @@ internal sealed class EmailCase
     public string Text { get; set; } = "";
     public string? Recipient { get; set; }
     public bool Hard { get; set; }
+
+    /// <summary>Phrases the written email must keep as said ("around 11"): no added precision.</summary>
+    public List<string> Keep { get; set; } = [];
 }
 
 internal sealed record EmailRow(
@@ -295,4 +350,12 @@ internal sealed record EmailRow(
     public long WriteMs { get; init; }
 
     public string? RefusedBody { get; init; }
+
+    public List<string> Keep { get; init; } = [];
+
+    /// <summary>Phrases in <see cref="Keep"/> the written email no longer holds.</summary>
+    public List<string> Lost { get; init; } = [];
+
+    /// <summary>The email says a.m., p.m. or o'clock where the instruction did not.</summary>
+    public bool AddedClock { get; init; }
 }

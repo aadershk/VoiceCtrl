@@ -36,6 +36,25 @@ public class HoldToTalkTests
     }
 
     [Fact]
+    public async Task TheStopCueAndResumedMedia_WaitForTheMicrophoneToClose()
+    {
+        // 4.1 · 61: the microphone may stay open a moment for a last word still sounding.
+        var rig = new Rig();
+        await rig.Controller.HoldStart();
+        rig.Timer.AdvanceMs(600);
+        rig.Recorder.StopGate = new TaskCompletionSource();
+
+        Task release = rig.Controller.HoldEnd();
+        Assert.DoesNotContain(SoundCue.Stop, rig.Cues.Played);
+        Assert.True(rig.Ducker.IsDucked);
+
+        rig.Recorder.StopGate.SetResult();
+        await release;
+        Assert.Contains(SoundCue.Stop, rig.Cues.Played);
+        Assert.False(rig.Ducker.IsDucked);
+    }
+
+    [Fact]
     public async Task ATap_WhileTheReadyTileShows_ReturnsToTheReadyTile()
     {
         var rig = new Rig();

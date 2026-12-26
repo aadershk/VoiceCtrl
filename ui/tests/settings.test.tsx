@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBridge } from "../src/bridge/bridge";
 import { createMockHost } from "../src/bridge/mock";
@@ -7,6 +7,7 @@ import { Hub } from "../src/hub/Hub";
 import { installSettingsMock } from "../src/hub/mockSettings";
 import type { SettingsScenario } from "../src/hub/mockSettings";
 import { rowDomId } from "../src/hub/screens";
+import { MIC_TEST_MS } from "../src/hub/settings/MicrophoneControl";
 
 // Two macrotasks: the mock answers a command in one, and events it raises arrive in the next.
 const settle = async () => {
@@ -23,6 +24,8 @@ async function openSettings(scenario: SettingsScenario = {}): Promise<MockHost> 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Hub" })).getByRole("button", { name: "Settings" }));
   await settle();
   await settle();
+  // The Bar key and Press Enter are tucked into More settings (4.1 · 44).
+  fireEvent.click(screen.getByRole("button", { name: /^More settings/ }));
   return host;
 }
 
@@ -101,7 +104,7 @@ describe("Settings, Microphone", () => {
     expect(button.disabled).toBe(true);
   });
 
-  it("runs the level only while the row is on screen, and draws it on the bars", async () => {
+  it("shows the level only after Test, runs it while the row is on screen, and Stop ends it", async () => {
     let report: ((entries: { isIntersecting: boolean }[]) => void) | undefined;
     vi.stubGlobal(
       "IntersectionObserver",
@@ -114,16 +117,43 @@ describe("Settings, Microphone", () => {
       },
     );
     const host = await openSettings({ level: 1 });
+    const previews = () => host.calls.filter((c) => c.name === "mic.preview").map((c) => c.args);
+
+    // Opening Settings never lights Windows' microphone.
+    expect(document.querySelector(".hub-mic-level")).toBeNull();
+    fireEvent.click(row("microphone").getByRole("button", { name: "Test the microphone" }));
+    await settle();
 
     act(() => report?.([{ isIntersecting: true }]));
     await settle();
     const bars = document.querySelectorAll<HTMLElement>(".hub-mic-level i");
-    expect(host.calls.filter((c) => c.name === "mic.preview").map((c) => c.args)).toEqual([{ on: true }]);
+    expect(previews()).toEqual([{ on: true }]);
     expect(bars[1]?.style.transform).toBe("scaleY(1.000)");
 
     act(() => report?.([{ isIntersecting: false }]));
     await settle();
-    expect(host.calls.filter((c) => c.name === "mic.preview").map((c) => c.args)).toEqual([{ on: true }, { on: false }]);
+    expect(previews()).toEqual([{ on: true }, { on: false }]);
+
+    act(() => report?.([{ isIntersecting: true }]));
+    await settle();
+    fireEvent.click(row("microphone").getByRole("button", { name: "Stop" }));
+    await settle();
+    expect(previews()).toEqual([{ on: true }, { on: false }, { on: true }, { on: false }]);
+    expect(document.querySelector(".hub-mic-level")).toBeNull();
+    expect(row("microphone").getByRole("button", { name: "Test the microphone" })).toBeTruthy();
+  });
+
+  it("stops a test by itself after 15 seconds", async () => {
+    await openSettings({ level: 1 });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(row("microphone").getByRole("button", { name: "Test the microphone" }));
+      expect(document.querySelector(".hub-mic-level")).not.toBeNull();
+      act(() => vi.advanceTimersByTime(MIC_TEST_MS));
+      expect(document.querySelector(".hub-mic-level")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -131,76 +161,85 @@ describe("Settings, keys", () => {
   it("records a new Hotkey through the host", async () => {
     const host = await openSettings();
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
     expect(row("hotkey").getByRole("status").textContent).toBe("Press a key");
     await press(F8);
 
     expect(host.calls.find((c) => c.name === "settings.captureKey")?.args).toEqual({ target: "hotkey" });
     expect(row("hotkey").getByLabelText("F8")).toBeTruthy();
-    expect(row("hotkey").getByRole("button", { name: "Change Hotkey" })).toBe(document.activeElement);
+    expect(row("hotkey").getByRole("button", { name: "Change Bar key" })).toBe(document.activeElement);
   });
 
   it("shows why a key can't be used in place of the description, until a good one", async () => {
     await openSettings();
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
     await press(A);
 
     expect(row("hotkey").getByText(/Choose a key you don't type with/)).toBeTruthy();
     await press(F8);
     expect(row("hotkey").queryByText(/Choose a key you don't type with/)).toBeNull();
-    expect(row("hotkey").getByText("Double-tap it to show or hide the Overlay.")).toBeTruthy();
+    expect(row("hotkey").getByText("Double-tap it to show or hide the bar. Click the bar to talk.")).toBeTruthy();
   });
 
   it("Cancel and Esc leave the key as it was", async () => {
     const host = await openSettings();
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
     fireEvent.click(row("hotkey").getByRole("button", { name: "Cancel" }));
     await settle();
     expect(host.calls.some((c) => c.name === "settings.cancelCapture")).toBe(true);
     expect(row("hotkey").getByLabelText("Ctrl")).toBeTruthy();
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
     await press(Escape);
     expect(row("hotkey").getByLabelText("Ctrl")).toBeTruthy();
   });
 
-  it("starts with Left Ctrl + Left Win on the Trigger Key and Left Ctrl + Left Shift on the Rewrite key", async () => {
+  it("starts with Left Ctrl + Left Win on the talk keys and Left Win + Left Alt on the Rewrite keys", async () => {
     await openSettings();
 
     expect(row("trigger-key").getByLabelText("Left Ctrl + Left Win")).toBeTruthy();
-    expect(row("rewrite-key").getByLabelText("Left Ctrl + Left Shift")).toBeTruthy();
+    expect(row("rewrite-key").getByLabelText("Left Win + Left Alt")).toBeTruthy();
   });
 
-  it("removes the Trigger Key, then sets up a chord again", async () => {
+  it("shows no language warning for the default Rewrite keys with several layouts, only for 4.0's Ctrl + Shift (4.1 · 43)", async () => {
+    await openSettings({ severalLanguages: true });
+    expect(screen.queryByText(/also switches your keyboard language/)).toBeNull();
+    cleanup();
+
+    await openSettings({ severalLanguages: true, rewriteKey: ["Left Ctrl", "Left Shift"] });
+    expect(row("rewrite-key").getByText(/also switches your keyboard language/)).toBeTruthy();
+  });
+
+  it("removes the talk keys, then sets up a chord again", async () => {
     const host = await openSettings();
 
-    fireEvent.click(row("trigger-key").getByRole("button", { name: "Remove Trigger Key" }));
+    fireEvent.click(row("trigger-key").getByRole("button", { name: "Remove Talk keys" }));
     await settle();
     expect(host.calls.some((c) => c.name === "settings.clearTriggerKey")).toBe(true);
     expect(row("trigger-key").getByText("Not set")).toBeTruthy();
 
-    fireEvent.click(row("trigger-key").getByRole("button", { name: "Set up Trigger Key" }));
+    fireEvent.click(row("trigger-key").getByRole("button", { name: "Set up Talk keys" }));
     await settle();
     await press(AltLeft, Space);
     expect(row("trigger-key").getByLabelText("Left Alt + Space")).toBeTruthy();
   });
 
-  it("shows the Rewrite key as Left Ctrl + Left Shift, changes it and removes it", async () => {
+  it("shows the Rewrite keys as Left Win + Left Alt, changes them and removes them", async () => {
     const host = await openSettings();
 
-    expect(row("rewrite-key").getByLabelText("Left Ctrl + Left Shift")).toBeTruthy();
-    fireEvent.click(row("rewrite-key").getByRole("button", { name: "Change Rewrite key" }));
+    expect(row("rewrite-key").getByLabelText("Left Win + Left Alt")).toBeTruthy();
+    fireEvent.click(row("rewrite-key").getByRole("button", { name: "Change Rewrite keys" }));
     await settle();
     await press(AltLeft, Space);
     expect(row("rewrite-key").getByLabelText("Left Alt + Space")).toBeTruthy();
 
-    fireEvent.click(row("rewrite-key").getByRole("button", { name: "Remove Rewrite key" }));
+    fireEvent.click(row("rewrite-key").getByRole("button", { name: "Remove Rewrite keys" }));
     await settle();
     expect(host.calls.some((c) => c.name === "settings.clearRewriteKey")).toBe(true);
     expect(row("rewrite-key").getByText("Not set")).toBeTruthy();
@@ -209,7 +248,7 @@ describe("Settings, keys", () => {
   it("only one row listens at a time", async () => {
     await openSettings();
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
     fireEvent.click(row("paste-again").getByRole("button", { name: "Change Paste Again" }));
     await settle();
@@ -230,7 +269,7 @@ describe("Settings, keys", () => {
     const host = await openSettings();
     host.handle("settings.captureKey", () => ({ saved: true, warning: "May trigger Windows' Sticky Keys prompt." }));
 
-    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Hotkey" }));
+    fireEvent.click(row("hotkey").getByRole("button", { name: "Change Bar key" }));
     await settle();
 
     expect(screen.getByText("Saved. May trigger Windows' Sticky Keys prompt.")).toBeTruthy();
@@ -252,10 +291,16 @@ describe("Settings, Press Enter and Mute Other Audio", () => {
     await settle();
     fireEvent.click(row("mute-other-audio").getByRole("switch", { name: "Mute Other Audio" }));
     await settle();
+    fireEvent.click(row("learn-words").getByRole("switch", { name: "Learn new words" }));
+    await settle();
+    fireEvent.click(row("names-from-screen").getByRole("switch", { name: "Names from screen" }));
+    await settle();
 
     expect(host.calls.filter((c) => c.name.startsWith("settings.set")).map((c) => [c.name, c.args])).toEqual([
       ["settings.setPressEnter", { on: true }],
       ["settings.setMuteOtherAudio", { on: false }],
+      ["settings.setLearnWords", { on: false }],
+      ["settings.setNamesFromScreen", { on: false }],
     ]);
     expect(row("press-enter").getByRole("switch").getAttribute("aria-checked")).toBe("true");
     expect(row("mute-other-audio").getByRole("switch").getAttribute("aria-checked")).toBe("false");

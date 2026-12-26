@@ -31,6 +31,8 @@ async function openSettings(scenario: GeneralScenario = {}): Promise<MockHost> {
   fireEvent.click(within(screen.getByRole("navigation", { name: "Hub" })).getByRole("button", { name: "Settings" }));
   await settle();
   await settle();
+  // Most of these rows are tucked into More settings (4.1 · 44).
+  fireEvent.click(screen.getByRole("button", { name: /^More settings/ }));
   return host;
 }
 
@@ -72,7 +74,7 @@ describe("the Automatic updates line", () => {
   });
 });
 
-describe("Settings, Sound and Overlay", () => {
+describe("Settings, Sound and the bar", () => {
   it("turns Sound Cues on and plays them on request", async () => {
     const host = await openSettings();
 
@@ -101,17 +103,16 @@ describe("Settings, Sound and Overlay", () => {
         keepDictations: "last50",
         startWithWindows: true,
         updates: { state: "upToDate", automatic: true, currentVersion: "4.0.0", newVersion: null, progress: 0, lastChecked: null, checkFailed: false },
-        engineRecord: false,
       },
     });
     await settle();
     expect(row("overlay-position").getByRole("radio", { name: "Right" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("switches Always show the Overlay", async () => {
+  it("switches Always show the bar", async () => {
     const host = await openSettings();
 
-    fireEvent.click(row("always-show-overlay").getByRole("switch", { name: "Always show the Overlay" }));
+    fireEvent.click(row("always-show-overlay").getByRole("switch", { name: "Always show the bar" }));
     await settle();
 
     expect(lastCall(host, "settings.setAlwaysShowOverlay")).toEqual({ on: true });
@@ -126,7 +127,7 @@ describe("Settings, Privacy", () => {
     await settle();
 
     const dialog = screen.getByRole("dialog", { name: "Stop keeping Dictations?" });
-    expect(dialog.textContent).toContain("The 12 Dictations kept on this PC are removed now.");
+    expect(dialog.textContent).toContain("The 12 Dictations kept on this PC are removed now, and your words, time saved and speed are reset.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await settle();
 
@@ -186,40 +187,6 @@ describe("Settings, Privacy", () => {
 
     expect(screen.getByText("Couldn't copy. Another app is using the clipboard, so try again.")).toBeTruthy();
     expect(row("copy-diagnostics").getByRole("button", { name: "Copy" })).toBeTruthy();
-  });
-});
-
-describe("Settings, Engine record", () => {
-  it("is off until it is switched on, and says what it keeps and where", async () => {
-    await openSettings();
-
-    const toggle = row("engine-record").getByRole("switch", { name: "Engine record" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    const text = document.getElementById(rowDomId("engine-record"))?.textContent ?? "";
-    expect(text).toContain("never what you said");
-    expect(text).toContain("this PC");
-    expect(text).toContain("deletes it");
-  });
-
-  it("switches on and off, and follows the host", async () => {
-    const host = await openSettings();
-    const toggle = () => row("engine-record").getByRole("switch", { name: "Engine record" });
-
-    fireEvent.click(toggle());
-    await settle();
-    expect(lastCall(host, "settings.setEngineRecord")).toEqual({ on: true });
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click(toggle());
-    await settle();
-    expect(lastCall(host, "settings.setEngineRecord")).toEqual({ on: false });
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("starts on when the host says it is on", async () => {
-    await openSettings({ engineRecord: true });
-
-    expect(row("engine-record").getByRole("switch", { name: "Engine record" }).getAttribute("aria-checked")).toBe("true");
   });
 });
 

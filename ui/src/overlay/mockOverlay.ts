@@ -1,7 +1,8 @@
 /**
  * The Overlay on the mock host (spec §6), for `npm run dev`, the visual tests and the owner's
  * review page. The address picks the state, e.g. `overlay.html?state=failed&reason=timedOut&theme=dark`
- * or `?state=listening&hover=1&level=.6&elapsed=7`, and the layout with `dock=left|right` and
+ * or `?state=listening&hover=1&level=.6&elapsed=7` (a Saved rewrite: `state=transcribing&name=Polish`
+ * or `state=notice&notice=rewritten`), and the layout with `dock=left|right` and
  * `desktop=light|dark` (the handle's tint). With no state it starts on the Ready tile (the handle
  * with `always=1`) and runs a small stand-in engine: click the tile and it listens, transcribes
  * and pastes.
@@ -47,6 +48,8 @@ export function installOverlayMock(search: string): OverlayMock {
   const rewriteScripted = query.get("rewrite") === "1";
   const lockedScripted = query.get("locked") === "1";
   const writingScripted = query.get("writing") === "1";
+  // A Saved rewrite running (4.1 · 19): `name=Polish` is its name on the Transcribing pill.
+  const nameScripted = query.get("name");
   const always = query.get("always") === "1" || requested === "handle";
   const requestedDock = query.get("dock") as OverlayDock | null;
   let layout: OverlayLayout = {
@@ -67,7 +70,7 @@ export function installOverlayMock(search: string): OverlayMock {
     canCancel:
       phase === "listening" ||
       phase === "transcribing" ||
-      (phase === "notice" && (shownNotice === "stillTranscribing" || shownNotice === "stillWriting" || shownNotice === "takingLonger")),
+      (phase === "notice" && (shownNotice === "stillTranscribing" || shownNotice === "stillWriting" || shownNotice === "readyFor")),
     canFinish: phase === "listening",
     canUndo: phase === "notice" && shownNotice === "cancelledUndo",
     canRetry: phase === "failed",
@@ -76,11 +79,18 @@ export function installOverlayMock(search: string): OverlayMock {
     failureReason: phase === "failed" ? reason : null,
     failedId: phase === "failed" || (phase === "notice" && shownNotice === "cancelledUndo") ? "00000000-0000-0000-0000-000000000001" : null,
     notice: phase === "notice" ? shownNotice : null,
-    noticeKey: phase === "notice" && shownNotice === "pasteFailed" ? query.get("key") : null,
+    noticeKey: phase === "notice" && ["pasteFailed", "rewriteKept", "emailNotWritten", "rewriteKeyMoved"].includes(shownNotice) ? query.get("key") : null,
+    noticeApp: phase === "notice" && shownNotice === "readyFor" ? query.get("app") : null,
     afterCancel,
-    rewrite: rewriteScripted && (phase === "listening" || phase === "transcribing"),
+    rewrite: (rewriteScripted || nameScripted !== null) && (phase === "listening" || phase === "transcribing"),
     locked: lockedScripted && phase === "listening",
     writing: writingScripted && phase === "transcribing",
+    canSeeChanges: phase === "notice" && shownNotice === "rewritten",
+    rewriteName: phase === "transcribing" ? nameScripted : null,
+    dictationId: phase === "notice" && shownNotice === "rewritten" ? "00000000-0000-0000-0000-000000000002" : null,
+    canAnswerPricier: phase === "notice" && shownNotice === "usePricierProvider",
+    unavailableProvider: phase === "notice" && shownNotice === "usePricierProvider" ? "Gemini" : null,
+    pricierProvider: phase === "notice" && shownNotice === "usePricierProvider" ? "OpenAI" : null,
   });
 
   const resting: OverlayPhase = always ? "handle" : "ready";
@@ -165,6 +175,16 @@ export function installOverlayMock(search: string): OverlayMock {
     return null;
   });
   host.handle("overlay.openKeySettings", () => null);
+  host.handle("overlay.answerPricier", () => {
+    clear();
+    rest();
+    return null;
+  });
+  host.handle("overlay.seeChanges", () => {
+    clear();
+    rest();
+    return null;
+  });
 
   return {
     host,

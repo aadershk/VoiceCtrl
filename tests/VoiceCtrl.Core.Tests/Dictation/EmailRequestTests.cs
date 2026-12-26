@@ -1,4 +1,5 @@
 using VoiceCtrl.Core.Dictation;
+using VoiceCtrl.Core.Transcription;
 
 namespace VoiceCtrl.Core.Tests.Dictation;
 
@@ -34,9 +35,12 @@ public class EmailRequestTests
         Assert.Equal([Email], rig.Injector.Pasted);
         Assert.Equal(Email, rig.History.Entries[0].Text);
         Assert.Equal(Request, rig.History.Entries[0].Original);
+        Assert.Equal(DictationTotals.CountWords(Request), rig.History.Totals?.Words);
+        Assert.Equal(rig.Recorder.ClipLength.TotalSeconds, rig.History.Totals?.SpokenSeconds);
         Assert.Equal(Email, rig.Last.Text);
         Assert.Empty(rig.Rewriter.Calls);
-        Assert.DoesNotContain("select:An earlier dictation.", rig.Selection.Asked);
+        // Selected at the press like any rewrite's, then let go: the email goes at the caret, not over it (4.1 · 84).
+        Assert.Equal(["copy", "select:An earlier dictation.", "unselect"], rig.Selection.Asked);
         Assert.Equal(OverlayPhase.Pasted, rig.Phase);
     }
 
@@ -119,18 +123,23 @@ public class EmailRequestTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnEmailThatCouldNotBeWritten_PastesNothing_AndSaysSo(bool throws)
+    public async Task AnEmailThatCouldNotBeWritten_PastesNothing_ButKeepsTheWordsForPasteAgain(bool throws)
     {
         (Rig rig, Task ending) = await AskAsync(Request, r =>
         {
+            r.Last.Set("An earlier dictation.");
             r.EmailWriter.Email = null;
             r.EmailWriter.Throws = throws ? new InvalidOperationException("model crashed") : null;
         });
         await ending;
 
+        // Owner (4.1 · 40): the request is never lost and never typed into the email.
         Assert.Empty(rig.Injector.Pasted);
-        Assert.Empty(rig.History.Entries);
+        Assert.Equal(Request, rig.History.Entries[0].Text);
+        Assert.Null(rig.History.Entries[0].Original);
+        Assert.Equal(Request, rig.Last.Text);
         Assert.Equal(OverlayNotice.EmailNotWritten, rig.Controller.View.Notice);
+        Assert.Equal("Ctrl+Shift+V", rig.Controller.View.NoticeKey);
     }
 
     [Fact]
@@ -172,28 +181,14 @@ public class EmailRequestTests
     }
 
     [Fact]
-    public async Task Writing_GetsItsOwnLongerClock_BeforeTakingLonger()
-    {
-        (Rig rig, Task ending) = await AskAsync(Request, r => r.EmailWriter.Hold = true);
-
-        rig.Timer.Advance(DictationController.SlowThreshold);
-        Assert.True(rig.Controller.View.Writing);
-
-        rig.Timer.Advance(DictationController.WritingSlowThreshold - DictationController.SlowThreshold);
-        Assert.Equal(OverlayNotice.TakingLonger, rig.Controller.View.Notice);
-
-        rig.EmailWriter.Complete(Email);
-        await ending;
-        Assert.Equal([Email], rig.Injector.Pasted);
-    }
-
-    [Fact]
     public async Task TheRewriteKey_WarmsTheWriterUp()
     {
         var rig = new Rig();
 
         await rig.Controller.RewriteHoldStart();
 
+        // The prewarm runs off the UI thread (4.1 · 73).
+        Assert.True(SpinWait.SpinUntil(() => rig.EmailWriter.Prewarms == 1 && rig.Rewriter.Prewarms == 1, TimeSpan.FromSeconds(10)));
         Assert.Equal(1, rig.EmailWriter.Prewarms);
         Assert.Equal(1, rig.Rewriter.Prewarms);
     }

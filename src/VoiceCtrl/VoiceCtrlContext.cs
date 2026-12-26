@@ -3,6 +3,7 @@ using System.Windows.Forms;
 using VoiceCtrl.Core.Audio;
 using VoiceCtrl.Core.Bridge;
 using VoiceCtrl.Core.Config;
+using VoiceCtrl.Core.Hotkey;
 using VoiceCtrl.Core.Logging;
 using VoiceCtrl.Core.Online;
 using VoiceCtrl.Core.Overlay;
@@ -37,6 +38,7 @@ internal sealed class VoiceCtrlContext : ApplicationContext
     private readonly AppStatusTracker _status;
     private readonly InputThread _input;
     private readonly PasteAgainHotkey _pasteAgain;
+    private readonly SavedRewriteHotkeys _savedRewrites;
     private readonly DictationSettingsCommands _dictationSettings;
     private readonly TranscriptionSettingsService _transcriptionRules;
     private readonly TranscriptionSettingsCommands _transcriptionSettings;
@@ -52,8 +54,6 @@ internal sealed class VoiceCtrlContext : ApplicationContext
     private readonly PersonalizationCommands _personalizationCommands;
     private readonly ProfileCommands _profileCommands;
     private readonly StyleCommands _styleCommands;
-    private readonly DictionarySuggestions _suggestions;
-    private readonly SuggestionCommands _suggestionCommands;
     private WebViewRuntime? _runtime;
     // Volatile: the keyboard hook's thread reads it for Esc during a drag.
     private volatile OverlayHost? _overlay;
@@ -94,6 +94,10 @@ internal sealed class VoiceCtrlContext : ApplicationContext
         // A newly saved key (Setup, later Settings) gets a fresh chance: the card clears at once
         // and Auto tries Online again.
         secrets.Changed += keyHealth.Reset;
+        // ...and the pricier-provider question is open again, so a changed mind has a way back (4.1 · 83).
+        secrets.Changed += () => settings.Update(s => s.Transcription.PricierFallback is null
+            ? s
+            : s with { Transcription = s.Transcription with { PricierFallback = null } });
 
         // While paused, the gestures that start something do nothing (DESIGN §12). Ending a hold
         // and Esc still pass, so a Dictation already under way can finish or be cancelled. Esc
@@ -107,6 +111,16 @@ internal sealed class VoiceCtrlContext : ApplicationContext
         _input.RewriteHoldStarted += () => { if (!_status.Paused) { _ = _dictation.Controller.RewriteHoldStart(); } };
         _input.RewriteHoldEnded += () => _ = _dictation.Controller.RewriteHoldEnd();
         _input.RewriteHoldCancelled += () => _dictation.Controller.CancelRewrite();
+
+        // Said once to a 4.0 user who holds the old Rewrite keys (4.1 · 43); the hook then stops watching them.
+        _input.OldRewriteKeyHeld += () =>
+        {
+            HotkeySettings hotkeys = settings.Current.Dictation.Hotkeys;
+            if (hotkeys.TellRewriteKeyMoved && _dictation.Controller.TellRewriteKeyMoved(string.Join(" + ", hotkeys.RewriteChips)))
+            {
+                settings.Update(s => s with { Dictation = s.Dictation with { Hotkeys = s.Dictation.Hotkeys with { TellRewriteKeyMoved = false } } });
+            }
+        };
         _input.EscapePressed += () =>
         {
             if (_overlay?.CancelDrag() != true)
@@ -114,6 +128,8 @@ internal sealed class VoiceCtrlContext : ApplicationContext
                 _dictation.Controller.Cancel();
             }
         };
+        _input.EscapePassed += () => _dictation.Controller.EscapePassed();
+        _input.KeyTyped += _dictation.PasteEdits.OnKeyTyped;
         _input.Start();
 
         // Paste Again pastes into whatever has focus; it never starts a Dictation, so Pause leaves it be.
@@ -121,14 +137,19 @@ internal sealed class VoiceCtrlContext : ApplicationContext
         _pasteAgain.Apply(settings.Current.Dictation.PasteAgain);
         _pasteAgain.Pressed += () => _ = _dictation.Controller.PasteAgain();
 
+        // A Saved rewrite's key starts a rewrite, so Pause stops it as it does the Trigger Key (4.1 · 19).
+        _savedRewrites = new SavedRewriteHotkeys(settings.Current.Dictation.SavedRewritesInUse,
+            rewrite => { if (!_status.Paused) { _ = _dictation.Controller.RunSavedRewrite(rewrite); } });
+
         // Settings apply live: the hooks and the Paste Again key follow every saved change. The
         // Hub's view of them subscribes after this, so it reads the key as already registered.
         settings.DictationChanged += section => RunOnUi(() =>
         {
             _input.Rebind(section.Hotkeys);
             _pasteAgain.Apply(section.PasteAgain);
+            _savedRewrites.Apply(section.SavedRewritesInUse);
         });
-        _dictationSettings = new DictationSettingsCommands(settings, _microphones, _input, _pasteAgain, _ui);
+        _dictationSettings = new DictationSettingsCommands(settings, _microphones, _input, _pasteAgain, _savedRewrites, _ui);
 
         // Mode, the Online provider and its key, Default cleanup and the Offline language packs. A key
         // is checked against the provider's real service before Settings saves it.
@@ -161,6 +182,18 @@ internal sealed class VoiceCtrlContext : ApplicationContext
 
         ApplyStartWithWindows(settings);
 
+        // Better and 4.0's Standard are retired (4.1 · 79): what has no more work goes before a
+        // model loads, and a complete one cleans until Standard is in.
+        bool movingToStandard = _dictation.SmartPacks.RetireOldModels();
+        if (movingToStandard)
+        {
+            settings.Update(s => s with { App = UpdateCard.WithNote(s.App, MovedToStandardNote) });
+        }
+
+        // After an update, a PC whose memory alone rules out Polished moves to Clean now; the rest
+        // wait for the speed check (4.1 · 82). After 79's line, which would otherwise replace this one.
+        settings.Update(s => PolishFit.AfterSpeedCheck(s, null, PcProfile.Current.MemoryGigabytes));
+
         // On a first run the prewarm waits for Setup: in Auto it would start the 700 MB offline
         // download before the user has even chosen Online or Offline.
         if (settings.Current.App.SetupComplete)
@@ -169,23 +202,24 @@ internal sealed class VoiceCtrlContext : ApplicationContext
             if (UserDataPaths.SandboxRoot is null)
             {
                 // Skipped Setup or an older install: the switch is on, so the model it needs is fetched.
-                StartSmartCleanupDownload();
+                StartSmartCleanupDownload(movingToStandard || _dictation.SmartPacks.MissesDrafter);
             }
+
+            // A 4.0 install updating, or a check a Dictation interrupted last time (4.1 · 17).
+            _dictation.CheckSmartCleanupSpeedSoon();
         }
+
+        // Learned words (4.1 · 22) replace 4.0's Dictionary Suggestions, whose ignore list goes too.
+        _dictation.ImportSpellCheckWordsSoon();
+        DeleteRetiredFile(UserDataPaths.RetiredIgnoredSuggestions);
 
         _appearance = new SurfaceAppearance(settings, _ui);
         _appCommands = new AppCommands(_appearance, new ThemeStore(settings), _status, settings, () => DateTimeOffset.Now);
-        _personalizationCommands = new PersonalizationCommands(PersonalizationLibrary.CreateDefault(), () => _hub);
+        _personalizationCommands = new PersonalizationCommands(PersonalizationLibrary.CreateDefault(), _dictation.LearnedWords, () => _hub);
         _profileCommands = new ProfileCommands(
             new ProfileLibrary(UserDataPaths.Profiles, () => settings.Current.Style.AppKinds), () => settings.Current.Style.AppKinds);
         _styleCommands = new StyleCommands(new StyleSettingsService(settings, word => BuiltInVocabulary.Shared.IsOrdinaryWord(word)));
 
-        // Dictionary Suggestions: mined from the kept Dictations when the Dictionary screen asks,
-        // ranked by TypeSafe only with the user's own key and never in Offline Mode.
-        _suggestions = new DictionarySuggestions(settings, secrets, PersonalizationLibrary.CreateDefault(),
-            () => _dictation.History.Entries.Select(e => e.Text).ToList(),
-            new TypeSafeClient(new System.Net.Http.HttpClient()), UserDataPaths.IgnoredSuggestions);
-        _suggestionCommands = new SuggestionCommands(_suggestions, _ui);
         _ = StartWebViewAsync();
 
         // The status's sources change on audio and transcription threads. The page gets the
@@ -209,14 +243,20 @@ internal sealed class VoiceCtrlContext : ApplicationContext
     /// The Start Menu shortcut is the installer's (InstallerHooks). The sandbox harness never
     /// touches the Run value.
     /// </summary>
+    /// <summary>The Updated card's line for a PC whose Better or 4.0 Standard is replaced (owner, 4.1 · 79).</summary>
+    private const string MovedToStandardNote = "Smart cleanup moves to Standard: lighter and faster.";
+
     /// <summary>
     /// Smart cleanup's model downloads in the background once Setup is saved, and Settings shows how
-    /// far it is. Setup saves the switch: always on for Offline, the listener's answer for Online.
+    /// far it is. Setup saves the switch: always on for Offline, the listener's answer for Online. A
+    /// retired model being replaced (<paramref name="replacing"/>) is downloaded whatever the switch
+    /// says: a rewrite by voice uses it too.
     /// </summary>
-    private void StartSmartCleanupDownload()
+    private void StartSmartCleanupDownload(bool replacing = false)
     {
-        TranscriptionSection section = _settings.Current.Transcription;
-        if (!section.SmartCleanup || _dictation.SmartPacks.State is not { Installed: null, Target: null })
+        SmartCleanupPackState state = _dictation.SmartPacks.State;
+        bool needed = replacing || (_settings.Current.Transcription.SmartCleanup && !state.Installed);
+        if (!needed || state.Downloading)
         {
             return;
         }
@@ -225,13 +265,25 @@ internal sealed class VoiceCtrlContext : ApplicationContext
         {
             try
             {
-                await _dictation.SmartPacks.Pick(section.SmartCleanupTier);
+                await _dictation.SmartPacks.Install();
             }
             catch (Exception ex)
             {
                 SimpleFileLogger.LogError("Smart cleanup download after Setup", ex);
             }
         });
+    }
+
+    private static void DeleteRetiredFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            SimpleFileLogger.LogError("Removing a retired file", ex);
+        }
     }
 
     private static void ApplyStartWithWindows(SettingsStore settings)
@@ -270,6 +322,7 @@ internal sealed class VoiceCtrlContext : ApplicationContext
         _overlay = new OverlayHost(_runtime, _ui, _dictation.Controller, _input, _settings, _appCommands.Register,
             () => _status.Paused, () => _appearance.ReducedMotion);
         _overlay.KeySettingsRequested += () => OpenHub(new ShowHubScreen("settings", "api-key"));
+        _overlay.ChangesRequested += id => OpenHub(new ShowHubScreen("dictations", id));
         _ = _overlay.StartAsync();
 
         // The hooks, the tray and WebView2 are up: this start counts as a success (spec §9).
@@ -400,13 +453,11 @@ internal sealed class VoiceCtrlContext : ApplicationContext
             _personalizationCommands.Register(dispatcher);
             _profileCommands.Register(dispatcher);
             _styleCommands.Register(dispatcher);
-            _suggestionCommands.Register(dispatcher);
         });
         _dictationSettings.Attach(_hub);
         _generalSettings.Attach(_hub);
         _transcriptionSettings.Attach(_hub);
         _dictations.Attach(_hub);
-        _suggestionCommands.Attach(_hub);
         _hub.FormClosed += (_, _) =>
         {
             _hub?.Dispose();
@@ -434,7 +485,8 @@ internal sealed class VoiceCtrlContext : ApplicationContext
                 // The hotkey step changes the talk and rewrite keys with Settings' own capture.
                 _dictationSettings.Register(dispatcher);
             },
-            StartSmartCleanupDownload);
+            () => StartSmartCleanupDownload(),
+            _dictation);
         _dictationSettings.Attach(_setup.Surface);
         _setup.Ended += finished =>
         {
@@ -502,12 +554,11 @@ internal sealed class VoiceCtrlContext : ApplicationContext
             _transcriptionRules.Dispose();
             _dictations.Dispose();
             _generalSettings.Dispose();
-            _suggestionCommands.Dispose();
-            _suggestions.Dispose();
             _updateSchedule.Dispose();
             _updates.Dispose();
             _lastApp.Dispose();
             _pasteAgain.Dispose();
+            _savedRewrites.Dispose();
             _input.Dispose();
             _tray.Dispose();
             _status.Dispose();

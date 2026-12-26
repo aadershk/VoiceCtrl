@@ -168,7 +168,152 @@ public sealed class OfflinePackManagerTests : IDisposable
         Assert.True(Directory.Exists(OfflineModels.AllLanguages.PathUnder(_root)));
     }
 
-    private Harness NewHarness(UserSettings? initial = null) => new(this, initial ?? new UserSettings());
+    // 4.1 · 35: an install that has 4.0's English or European model keeps running it until the person
+    // accepts the offer; then 4.1's downloads beside it and replaces it.
+
+    [Fact]
+    public void A4_0EnglishInstall_KeepsRunningItsModel_AndIsMarkedLegacy()
+    {
+        WriteModel(OfflineModels.LegacyEnglish, complete: true);
+
+        using Harness h = NewHarness();
+
+        Assert.Equal(OfflineModels.LegacyEnglish, h.Manager.CurrentModel());
+        Assert.Equal(new OfflinePackState(OfflinePack.None, null, null, Legacy: true), h.Manager.State);
+        Assert.True(Directory.Exists(OfflineModels.LegacyEnglish.PathUnder(_root)), "nothing deleted at start");
+    }
+
+    [Fact]
+    public void ANewInstall_RunsTheNewEnglishModel_AndIsNotLegacy()
+    {
+        using Harness h = NewHarness();
+
+        Assert.Equal(OfflineModels.English, h.Manager.CurrentModel());
+        Assert.False(h.Manager.State.Legacy);
+    }
+
+    [Fact]
+    public async Task Upgrading4_0English_DownloadsTheNewModelWhileTheOldRuns_ThenReplacesIt()
+    {
+        WriteModel(OfflineModels.LegacyEnglish, complete: true);
+        using Harness h = NewHarness();
+        h.Hold = new TaskCompletionSource();
+
+        Task upgrade = h.Manager.Upgrade();
+
+        Assert.Equal(new OfflinePackState(OfflinePack.None, OfflinePack.None, h.Manager.State.Download, Legacy: true), h.Manager.State);
+        Assert.Equal(OfflineModels.LegacyEnglish, h.Manager.CurrentModel());
+
+        h.Hold.SetResult();
+        await upgrade;
+
+        Assert.Equal(["download English", "release", "installed"], _events);
+        Assert.Equal(OfflineModels.English, h.Manager.CurrentModel());
+        Assert.Equal(new OfflinePackState(OfflinePack.None, null, null), h.Manager.State);
+        Assert.False(Directory.Exists(OfflineModels.LegacyEnglish.PathUnder(_root)), "4.0's files are gone");
+    }
+
+    [Fact]
+    public async Task CancellingTheUpgrade_DiscardsTheNewModel_And4_0sKeepsRunning()
+    {
+        WriteModel(OfflineModels.LegacyEnglish, complete: true);
+        using Harness h = NewHarness();
+        h.Hold = new TaskCompletionSource();
+
+        Task upgrade = h.Manager.Upgrade();
+        h.Manager.Cancel();
+        await upgrade;
+
+        Assert.False(Directory.Exists(OfflineModels.English.PathUnder(_root)));
+        Assert.True(Directory.Exists(OfflineModels.LegacyEnglish.PathUnder(_root)));
+        Assert.Equal(OfflineModels.LegacyEnglish, h.Manager.CurrentModel());
+        Assert.True(h.Manager.State.Legacy);
+    }
+
+    [Fact]
+    public async Task AFailedUpgrade_KeepsItsPartialFiles_AndUpgradingAgainResumes()
+    {
+        WriteModel(OfflineModels.LegacyEnglish, complete: true);
+        using Harness h = NewHarness();
+        h.FailNext = true;
+
+        await h.Manager.Upgrade();
+
+        Assert.Equal(OfflinePack.None, h.Manager.State.Target);
+        Assert.Equal(ModelDownloadState.Failed, h.Manager.State.Download!.State);
+        Assert.Equal(OfflineModels.LegacyEnglish, h.Manager.CurrentModel());
+
+        await h.Manager.Upgrade();
+
+        Assert.Equal(OfflineModels.English, h.Manager.CurrentModel());
+        Assert.False(Directory.Exists(OfflineModels.LegacyEnglish.PathUnder(_root)));
+    }
+
+    [Fact]
+    public async Task UpgradingANewInstall_DoesNothing()
+    {
+        using Harness h = NewHarness();
+
+        await h.Manager.Upgrade();
+
+        Assert.Empty(_events);
+    }
+
+    [Fact]
+    public async Task A4_0EuropeanPack_KeepsRunning_AndUpgradesToUltraOnlyWhenAsked()
+    {
+        WriteModel(OfflineModels.LegacyEuropean, complete: true);
+        using Harness h = NewHarness(new UserSettings { Transcription = new TranscriptionSection { OfflinePack = OfflinePack.European } });
+
+        Assert.Equal(new OfflinePackState(OfflinePack.European, null, null, Legacy: true), h.Manager.State);
+        Assert.Equal(OfflineModels.LegacyEuropean, h.Manager.CurrentModel());
+
+        await h.Manager.Pick(OfflinePack.European);
+        Assert.Empty(_events);
+
+        await h.Manager.Upgrade();
+
+        Assert.Equal(["download European", "release", "installed"], _events);
+        Assert.Equal(OfflineModels.European, h.Manager.CurrentModel());
+        Assert.False(Directory.Exists(OfflineModels.LegacyEuropean.PathUnder(_root)));
+        Assert.Equal(OfflinePack.European, h.Settings.Current.Transcription.OfflinePack);
+    }
+
+    [Fact]
+    public async Task ReplacingA4_0EuropeanPack_DeletesItsFilesToo()
+    {
+        WriteModel(OfflineModels.LegacyEuropean, complete: true);
+        using Harness h = NewHarness(new UserSettings { Transcription = new TranscriptionSection { OfflinePack = OfflinePack.European } });
+
+        await h.Manager.Pick(OfflinePack.AllLanguages);
+
+        Assert.False(Directory.Exists(OfflineModels.LegacyEuropean.PathUnder(_root)));
+        Assert.Equal(OfflinePack.AllLanguages, h.Manager.State.Installed);
+    }
+
+    [Fact]
+    public void AtStart_4_0sModelBesideACompleteNewOne_IsDeleted()
+    {
+        // A switch whose delete failed: the files were still open.
+        WriteModel(OfflineModels.LegacyEnglish, complete: true);
+        WriteModel(OfflineModels.English, complete: true);
+
+        using Harness h = NewHarness();
+
+        Assert.False(Directory.Exists(OfflineModels.LegacyEnglish.PathUnder(_root)));
+        Assert.Equal(OfflineModels.English, h.Manager.CurrentModel());
+    }
+
+    [Fact]
+    public void TheAdvancedFolderSetting_Pins4_0sEnglishModel_WithNoOffer()
+    {
+        using Harness h = NewHarness(englishFolder: "my-parakeet");
+
+        Assert.Equal(OfflineModels.LegacyEnglish with { Directory = "my-parakeet" }, h.Manager.CurrentModel());
+        Assert.False(h.Manager.State.Legacy);
+    }
+
+    private Harness NewHarness(UserSettings? initial = null, string? englishFolder = null) => new(this, initial ?? new UserSettings(), englishFolder);
 
     private void WriteModel(OfflineModel model, bool complete)
     {
@@ -192,11 +337,11 @@ public sealed class OfflinePackManagerTests : IDisposable
     {
         private readonly OfflinePackManagerTests _test;
 
-        public Harness(OfflinePackManagerTests test, UserSettings initial)
+        public Harness(OfflinePackManagerTests test, UserSettings initial, string? englishFolder)
         {
             _test = test;
             Settings = SettingsStore.InMemory(initial);
-            Manager = new OfflinePackManager(Settings, test._root, DownloadAsync, ReleaseAsync, () => TimeSpan.Zero);
+            Manager = new OfflinePackManager(Settings, test._root, DownloadAsync, ReleaseAsync, () => TimeSpan.Zero, englishFolder);
             Manager.InstalledChanged += () => test._events.Add("installed");
         }
 
@@ -211,7 +356,7 @@ public sealed class OfflinePackManagerTests : IDisposable
 
         private async Task DownloadAsync(OfflineModel model, IProgress<long> progress, CancellationToken token)
         {
-            string pack = model == OfflineModels.European ? "European" : "AllLanguages";
+            string pack = model == OfflineModels.European ? "European" : model == OfflineModels.English ? "English" : "AllLanguages";
             _test._events.Add($"download {pack}");
 
             // Read now: the test may set Hold for the next pick while this one is still writing.

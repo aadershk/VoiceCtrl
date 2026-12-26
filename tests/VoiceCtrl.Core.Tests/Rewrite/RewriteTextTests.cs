@@ -117,29 +117,38 @@ public class RewriteTextTests
         Assert.Contains("[NO_SPEECH_DETECTED]", prompt);
         Assert.Contains("<text>\nHello there.\n</text>", prompt);
     }
+
+    [Fact]
+    public void GeminiPrompt_ListsTheSavedRewritesByName_SoSayingOneAppliesIt()
+    {
+        string prompt = RewriteText.GeminiPrompt([], "Hello there.", SavedRewrite.BuiltIns);
+
+        Assert.Contains("If the spoken instruction is only one of these names", prompt);
+        Assert.Contains("- Polish: " + SavedRewrite.Polish.Instruction, prompt);
+        Assert.Contains("- AI prompt: " + SavedRewrite.AiPrompt.Instruction, prompt);
+        Assert.EndsWith("<text>\nHello there.\n</text>", prompt);
+    }
+
+    [Fact]
+    public void GeminiPrompt_WithNoSavedRewrites_SaysNothingAboutNames()
+    {
+        Assert.DoesNotContain("these names", RewriteText.GeminiPrompt([], "Hello there.", []));
+    }
 }
 
 public class RewriteTimeoutTests
 {
-    [Theory]
-    [InlineData(SmartCleanupTier.Standard)]
-    [InlineData(SmartCleanupTier.Better)]
-    public void IsLongEnoughForAShortAnswerFromAOneLineText(SmartCleanupTier tier)
+    [Fact]
+    public void IsLongEnoughForAShortAnswerFromAOneLineText()
     {
         // "turn this into an email" from 13 words writes about 70: the bench's first timeouts hit that.
-        Assert.True(SmartCleanupService.RewriteTimeoutFor(tier, 13) >= TimeSpan.FromSeconds(7));
+        Assert.True(SmartCleanupService.RewriteTimeoutFor(13) >= TimeSpan.FromSeconds(7));
     }
 
     [Fact]
     public void GrowsWithTheText_AndIsCapped()
     {
-        Assert.True(SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Better, 400) > SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Better, 40));
-        Assert.Equal(TimeSpan.FromSeconds(60), SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Better, 100_000));
-    }
-
-    [Fact]
-    public void BetterWaitsLongerThanStandard_BecauseItDecodesSlower()
-    {
-        Assert.True(SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Better, 100) > SmartCleanupService.RewriteTimeoutFor(SmartCleanupTier.Standard, 100));
+        Assert.True(SmartCleanupService.RewriteTimeoutFor(400) > SmartCleanupService.RewriteTimeoutFor(40));
+        Assert.Equal(TimeSpan.FromSeconds(60), SmartCleanupService.RewriteTimeoutFor(100_000));
     }
 }

@@ -32,6 +32,7 @@ internal sealed class InputThread : IDisposable
     // when it runs, so a 1000 Hz mouse can't flood the UI thread.
     private long _latestMove;
     private int _movePosted;
+    private int _typingPosted;
     private long _lastGestureTimestamp;
 
     /// <param name="shouldSwallowEscape">Read on the input thread; must be cheap and thread-safe
@@ -52,7 +53,15 @@ internal sealed class InputThread : IDisposable
     public event Action? RewriteHoldStarted;
     public event Action? RewriteHoldEnded;
     public event Action? RewriteHoldCancelled;
+    public event Action? OldRewriteKeyHeld;
     public event Action? EscapePressed;
+
+    /// <summary>Esc reached the app (it was not swallowed); raised on the UI thread.</summary>
+    public event Action? EscapePassed;
+
+    /// <summary>A real key reached an app; raised on the UI thread, at most one queued at a time,
+    /// so fast typing can't flood it (Learned words only needs to know typing happened).</summary>
+    public event Action? KeyTyped;
 
     /// <summary>Pointer input over the Overlay's hit rectangle (physical screen pixels), raised on
     /// the UI thread in order. Moves are coalesced to the newest point.</summary>
@@ -108,8 +117,22 @@ internal sealed class InputThread : IDisposable
         keyboard.RewriteHoldStarted += () => Post(RewriteHoldStarted);
         keyboard.RewriteHoldEnded += () => Post(RewriteHoldEnded);
         keyboard.RewriteHoldCancelled += () => Post(RewriteHoldCancelled);
+        keyboard.OldRewriteKeyHeld += () => Post(OldRewriteKeyHeld);
         keyboard.EscapeSwallowed += () => Post(EscapePressed);
+        // Not a VoiceCtrl gesture, so it leaves the gesture timestamp alone.
+        keyboard.EscapePassed += () => _ui.Post(_ => Raise(EscapePassed), null);
         keyboard.CaptureKey += (vk, down) => _ui.Post(_ => Raise(() => CaptureKey?.Invoke(vk, down)), null);
+        keyboard.KeyTyped += () =>
+        {
+            if (Interlocked.Exchange(ref _typingPosted, 1) == 0)
+            {
+                _ui.Post(_ =>
+                {
+                    Interlocked.Exchange(ref _typingPosted, 0);
+                    Raise(KeyTyped);
+                }, null);
+            }
+        };
         Mouse.Pointer += OnPointer;
 
         try

@@ -4,6 +4,7 @@ import { Switch } from "../../design/components";
 import { useHub } from "../hubContext";
 import { KeyControl } from "./KeyControl";
 import { isUnplugged, MicrophoneControl } from "./MicrophoneControl";
+import { useSavedRewriteRows } from "./SavedRewrites";
 import { useDictationSettings, useKeyCapture } from "./useDictationSettings";
 
 /** What a Settings group gives the page: a control per row id, and a note that replaces a row's
@@ -17,24 +18,30 @@ export interface GroupRows {
   labels?: Record<string, string>;
   /** Rows that don't apply in the current state (Other's address while Gemini is chosen). */
   hidden?: readonly string[];
+  /** A hidden row Quick Find can still name, and the row it lands on instead (the key → Mode). */
+  standIns?: Record<string, string>;
+  /** Shown under a row, before the next one: the Saved rewrites nested under theirs (4.1 · 19). */
+  after?: Record<string, ReactNode>;
 }
 
 const KEY_ROWS: readonly { id: string; target: KeyCaptureTarget; name: string; prompt: string }[] = [
-  { id: "hotkey", target: "hotkey", name: "Hotkey", prompt: "Press a key" },
-  { id: "trigger-key", target: "triggerKey", name: "Trigger Key", prompt: "Press your combination" },
-  { id: "rewrite-key", target: "rewriteKey", name: "Rewrite key", prompt: "Press your combination" },
+  { id: "hotkey", target: "hotkey", name: "Bar key", prompt: "Press a key" },
+  { id: "trigger-key", target: "triggerKey", name: "Talk keys", prompt: "Press your combination" },
+  { id: "rewrite-key", target: "rewriteKey", name: "Rewrite keys", prompt: "Press your combination" },
   { id: "paste-again", target: "pasteAgain", name: "Paste Again", prompt: "Press the keys" },
 ];
 
 /**
  * The Dictation group (slice 20): Microphone, Hotkey, Trigger Key and Paste Again, plus the Press
- * Enter switch and, in the Sound and Overlay group, Mute Other Audio (slice 21), both settings of
- * the host's Dictation section. Every change is saved by the host and applies to the next
+ * Enter switch and, in the Sound and the bar group, Mute Other Audio (slice 21), both settings of
+ * the host's Dictation section, and the Saved rewrites under the Rewrite key (4.1 · 19). Every change is saved by the host and applies to the next
  * Dictation; the rows follow `settings.dictation`.
  */
 export function useDictationRows(): GroupRows {
-  const { bridge, isLanding, toast } = useHub();
+  const hub = useHub();
+  const { bridge, isLanding, toast } = hub;
   const { view, mics } = useDictationSettings(bridge);
+  const savedRewrites = useSavedRewriteRows(hub, view);
   const capture = useKeyCapture(bridge, (warning) => {
     if (warning) toast(`Saved. ${warning}`);
   });
@@ -54,6 +61,34 @@ export function useDictationRows(): GroupRows {
     "press-enter": (
       <Switch label="Press Enter" checked={view.pressEnter} onChange={(on) => void bridge.call("settings.setPressEnter", { on })} />
     ),
+    "paste-where-i-started": (
+      <Switch
+        label="Paste where I started"
+        checked={view.pasteWhereIStarted}
+        onChange={(on) => void bridge.call("settings.setPasteWhereIStarted", { on })}
+      />
+    ),
+    "spoken-symbols": (
+      <Switch
+        label="Spoken symbols"
+        checked={view.spokenSymbols}
+        onChange={(on) => void bridge.call("settings.setSpokenSymbols", { on })}
+      />
+    ),
+    "learn-words": (
+      <Switch
+        label="Learn new words"
+        checked={view.learnWords}
+        onChange={(on) => void bridge.call("settings.setLearnWords", { on })}
+      />
+    ),
+    "names-from-screen": (
+      <Switch
+        label="Names from screen"
+        checked={view.namesFromScreen}
+        onChange={(on) => void bridge.call("settings.setNamesFromScreen", { on })}
+      />
+    ),
     "mute-other-audio": (
       <Switch
         label="Mute Other Audio"
@@ -61,8 +96,10 @@ export function useDictationRows(): GroupRows {
         onChange={(on) => void bridge.call("settings.setMuteOtherAudio", { on })}
       />
     ),
+    "saved-rewrites": savedRewrites.control,
   };
   const notes: Record<string, ReactNode> = {};
+  if (savedRewrites.note) notes["saved-rewrites"] = savedRewrites.note;
 
   if (isUnplugged(view, mics) && mics.devices.length > 0) {
     notes.microphone = "Not connected, so VoiceCtrl is using the Windows default until it's back.";
@@ -102,5 +139,5 @@ export function useDictationRows(): GroupRows {
     notes["paste-again"] = `Another app is using ${view.pasteAgain.join(" + ")}, so Paste Again can't work. Choose other keys.`;
   }
 
-  return { controls, notes };
+  return { controls, notes, after: { "saved-rewrites": savedRewrites.after } };
 }

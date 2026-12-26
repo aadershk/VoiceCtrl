@@ -17,7 +17,7 @@ namespace VoiceCtrl.Core.Transcription;
 /// already on this PC. Any other API error propagates unchanged, so it stays visible instead of
 /// being silently masked as "fell back to offline, still worked."
 /// </summary>
-public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
+public sealed class AdaptiveTranscriptionClient : ITranscriptionClient, ILiveTranscription
 {
     /// <summary>Raised whenever Auto mode used the local model because the online attempt was
     /// skipped or failed for connectivity reasons. Purely informational. By the time this fires,
@@ -50,6 +50,7 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
     /// <param name="smartCleanup">The local language model that edits Offline text. Null for the rules alone.</param>
     /// <param name="ledger">Where the text an engine replaced is left, for the Dictations screen.</param>
     /// <param name="engineRecorder">The opt-in engine record.</param>
+    /// <param name="spokenSymbols">The Spoken symbols setting, read at each Dictation by both engines.</param>
     public static AdaptiveTranscriptionClient Create(
         AppConfig config,
         TranscriptionModeStore modeStore,
@@ -62,7 +63,8 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
         SmartCleanupService? smartCleanup = null,
         SmartCleanupLedger? ledger = null,
         EngineRecorder? engineRecorder = null,
-        Func<StyleSettings>? styles = null)
+        Func<StyleSettings>? styles = null,
+        Func<bool>? spokenSymbols = null)
     {
         var local = new LocalTranscriptionClient(
             config,
@@ -75,15 +77,17 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
             pressEnter: pressEnter,
             builtInVocabulary: () => BuiltInVocabulary.Shared,
             engineRecorder: engineRecorder,
-            styles: styles);
+            styles: styles,
+            spokenSymbols: spokenSymbols);
 
         ITranscriptionClient ClientFor(OnlineProvider provider) => provider == OnlineProvider.Gemini
             ? new GeminiTranscriptionClient(
                 config, personalization: personalization, apiKey: () => access.KeyFor(OnlineProvider.Gemini),
-                cleanupLevel: cleanupLevel, pressEnter: pressEnter, ledger: ledger, styles: styles)
+                cleanupLevel: cleanupLevel, pressEnter: pressEnter, ledger: ledger, styles: styles, spokenSymbols: spokenSymbols,
+                model: () => access.EndpointFor(OnlineProvider.Gemini).AudioModel)
             : new CompatibleTranscriptionClient(
                 config, () => access.EndpointFor(provider), () => access.KeyFor(provider), local, personalization,
-                cleanupLevel, pressEnter, styles, ledger);
+                cleanupLevel, pressEnter, styles, ledger, spokenSymbols: spokenSymbols);
 
         return new AdaptiveTranscriptionClient(
             modeStore, new ChainedTranscriptionClient(access, ClientFor), local, access, personalization, isOfflineReady, ledger);
@@ -185,7 +189,7 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
             return await _offlineClient.TranscribeAsync(wavBytes, cancellationToken).ConfigureAwait(false);
         }
 
-        if (_access.Chain().All(_access.Health.IsRejectedFor))
+        if (_access.Chain().All(_access.Health.IsUnavailableFor))
         {
             // The status card says "Using Offline until it's fixed"; a restart or a new key tries again.
             return await _offlineClient.TranscribeAsync(wavBytes, cancellationToken).ConfigureAwait(false);
@@ -242,6 +246,26 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
     }
 
     /// <summary>
+    /// Starts transcribing the Dictation about to be recorded while it is spoken (4.1 · 16), when it
+    /// will be transcribed on this PC: in Offline, and in Auto with no Online provider to try. In
+    /// Online, or Auto with a provider, null: the audio goes up whole after the release, and decoding
+    /// it here as well would only cost the PC.
+    /// </summary>
+    public ILiveTranscript? BeginLive()
+    {
+        bool offline = _modeStore.Current switch
+        {
+            TranscriptionModePreference.Offline => true,
+            TranscriptionModePreference.Online => false,
+            _ => !_access.HasAny || _access.Chain().All(_access.Health.IsUnavailableFor),
+        };
+
+        return offline && _offlineClient is ILiveTranscription local && local.BeginLive() is { } live
+            ? new OfflineLive(live, this)
+            : null;
+    }
+
+    /// <summary>
     /// The local model alone, whatever the Mode, for "Retry offline". It shares this client's
     /// model rather than loading a second copy, and expands Snippets the same way. Disposing it
     /// does nothing; this client owns the model.
@@ -261,6 +285,22 @@ public sealed class AdaptiveTranscriptionClient : ITranscriptionClient
     {
         _onlineClient.Dispose();
         _offlineClient.Dispose();
+    }
+
+    /// <summary>A live Offline Dictation, finished the way <see cref="TranscribeAsync"/> finishes one:
+    /// the last Original cleared first, Snippets expanded last.</summary>
+    private sealed class OfflineLive(ILiveTranscript inner, AdaptiveTranscriptionClient owner) : ILiveTranscript
+    {
+        public void Feed(float[] samples) => inner.Feed(samples);
+
+        public async Task<string?> TranscribeAsync(byte[] wavBytes, CancellationToken cancellationToken)
+        {
+            owner._ledger?.Clear();
+            string? text = await inner.TranscribeAsync(wavBytes, cancellationToken).ConfigureAwait(false);
+            return text is null ? null : owner._personalization.Snippets.Expand(text);
+        }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private sealed class OfflineOnlyClient(AdaptiveTranscriptionClient owner) : ITranscriptionClient

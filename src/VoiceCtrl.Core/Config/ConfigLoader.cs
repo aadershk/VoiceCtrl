@@ -26,11 +26,6 @@ public static class ConfigLoader
     // quietly degrade transcripts is worse than one that is merely slower.
     private const bool DefaultCompressUpload = false;
 
-    // Off by default: "comma" and "period" are ordinary words, and a speaker who says "the comma
-    // is missing" would get "the , is missing". Opt-in for people who dictate punctuation aloud
-    // deliberately, which is a habit rather than the common case.
-    private const bool DefaultSpokenPunctuation = false;
-
     /// <summary>The config for this run. The key comes from <see cref="SecretsStore"/>, never from
     /// the settings file.</summary>
     public static AppConfig Load(UserSettings settings, string geminiApiKey)
@@ -49,10 +44,9 @@ public static class ConfigLoader
             CleanupLevel = NonEmptyOrDefault(settings.Transcription.DefaultCleanup, DefaultCleanupLevel),
             PromptStyleApps = advanced.PromptStyleApps ?? [],
             ChatStyleApps = advanced.ChatStyleApps ?? [],
-            LocalModelVariant = NonEmptyOrDefault(advanced.LocalModelVariant, DefaultLocalModelVariant),
+            LocalModelVariant = ModelFolderOverride(advanced.LocalModelVariant),
             LocalNumThreads = ResolveLocalNumThreads(advanced.LocalNumThreads),
             CompressUpload = advanced.CompressUpload ?? DefaultCompressUpload,
-            SpokenPunctuation = advanced.SpokenPunctuation ?? DefaultSpokenPunctuation,
         };
     }
 
@@ -111,9 +105,19 @@ public static class ConfigLoader
         const int minThreads = 2;
         const int maxThreads = 8;
 
-        return Math.Clamp(configured ?? Environment.ProcessorCount / 2, minThreads, maxThreads);
+        // One per real core (4.1 · 17): half the logical CPUs left half of a 4-core laptop without
+        // hyper-threading idle.
+        return Math.Clamp(configured ?? Setup.PcProfile.Current.PhysicalCores, minThreads, maxThreads);
     }
 
     private static string NonEmptyOrDefault(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value;
+
+    /// <summary>
+    /// The English model folder the advanced setting forces, or null. A v3 .env that named the one
+    /// variant there ever was (copied by <see cref="V3Migration"/>) only restated the default, so it
+    /// forces nothing and the install gets 4.1's choice like any other.
+    /// </summary>
+    private static string? ModelFolderOverride(string? variant) =>
+        string.IsNullOrWhiteSpace(variant) || variant.Trim() == DefaultLocalModelVariant ? null : variant.Trim();
 }

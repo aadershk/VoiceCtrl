@@ -128,7 +128,49 @@ body {
 
 /* Settings rows (research 10 Settings). A group's note stands in for a row's description. */
 .vc-setting-label .hub-setting-note { color: var(--warn-ink); }
+/* How polished here on an app, where Polished is slower than this PC suits (4.1 · 82). */
+.hub-field-warn { color: var(--warn-ink); }
+/* The Smart cleanup offer (4.1 · 17): what is wrong on this PC, then its two buttons under it. */
+.vc-setting-label .hub-setting-offer { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.hub-setting-offer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hub-setting-muted { font-size: 14px; color: var(--ink-3); }
+/* Saved rewrites (4.1 · 19, mockup part 1): nested under their row, indented, no rules between
+   them, the name a step bolder than a row's; the editor opens in the rewrite's place. */
+/* One line each since 4.1 · 44 (name and key), so they sit closer than full rows. */
+.hub-saved-rewrite { padding-left: 24px; padding-block: 8px; }
+.hub-saved-rewrite .vc-setting-label b { font-weight: 600; }
+.hub-saved-rewrite-editor { padding: 8px 0 12px 24px; }
+.hub-saved-keyline { display: flex; align-items: center; gap: 8px; }
+
+/* More settings (4.1 · 44): rarely changed rows folded at the bottom of Settings. Its toggle reads
+   as a row the width of the page; inside, the rows keep their group headings. */
+.hub-more { display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: 8px; }
+.hub-more-toggle {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin: 0 -12px;
+  padding: 16px 12px;
+  border: 0;
+  border-radius: var(--r-row);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.hub-more-toggle:hover { background: var(--hover); }
+.hub-more-toggle > svg { flex-shrink: 0; color: var(--ink-3); }
+.hub-more-body { display: flex; flex-direction: column; gap: 28px; padding-top: 12px; }
+/* Where Quick Find lands for a row hidden in this state; the row after it flashes. */
+.hub-row-anchor { display: block; height: 0; }
+/* How polished: each level in the menu over what it does and its wait on this PC. */
+.vc-menu-item:has(.hub-level-item) { height: auto; padding-block: 8px; white-space: normal; }
+.vc-menu:has(.hub-level-item) { width: 420px; }
+.hub-level-item { display: flex; flex-direction: column; gap: 2px; }
+.hub-level-item b { font-weight: 500; color: var(--ink); }
+.hub-level-item span { font-size: 13px; color: var(--ink-3); white-space: normal; }
+.hub-level-button { min-width: 140px; justify-content: space-between; }
 
 /* A button beside a switch (Sound Cues' Play), and the Automatic updates row (DESIGN §12). */
 .hub-control-pair,
@@ -166,6 +208,7 @@ body {
 /* Microphone: a 260 px dropdown beside the live three-bar level in the logo's coral. */
 .hub-mic-button { width: 260px; justify-content: space-between; }
 .hub-mic-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-mic-test { display: inline-flex; align-items: center; gap: 10px; }
 .hub-mic-level { display: inline-flex; align-items: center; gap: 3px; height: 18px; color: var(--coral); }
 .hub-mic-level i {
   display: block;
@@ -200,6 +243,32 @@ body {
 .dict-groups { display: flex; flex-direction: column; gap: 28px; }
 /* Several kept failures read as one stack, not as separate blocks. */
 .dict-notices { display: flex; flex-direction: column; gap: 12px; }
+/* The stats strip (4.1 · 24) reads as part of the header: 8 px under the subtitle, not a block 28 px apart. */
+.dict-stats { margin: -20px 0 0; font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.dict-stats b { font-weight: 600; color: var(--ink-2); }
+/* See what changed (4.1 · 19, mockup part 4): before and after side by side under the entry, cut
+   words struck through in coral and new words on a light coral wash. */
+.dict-changes { margin-top: 16px; padding: 18px 20px; }
+.hub-group > .dict-changes { margin: 8px 0 12px; }
+.dict-changes-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.dict-changes-spacer { flex: 1; }
+.dict-changes-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.dict-changes-cols p { margin: 4px 0 0; font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dict-changes-label { font-size: 12px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; }
+.dict-changes del { color: var(--ink-3); text-decoration-color: var(--coral); text-decoration-thickness: 2px; }
+.dict-changes ins { text-decoration: none; background: color-mix(in srgb, var(--coral) 16%, transparent); border-radius: 3px; padding: 0 2px; }
+/* A kept row's meta line ends in "See what changed", as a link. */
+.dict-changes-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.dict-changes-link:hover { color: var(--ink); }
 /* Dictionary and Snippets (research 10): the count heading with its Filter, then the rows. */
 .hub-list { display: flex; flex-direction: column; }
 .hub-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
@@ -235,46 +304,10 @@ body {
 .hub-danger-ghost { color: var(--danger); }
 .hub-danger-ghost:hover:not(:disabled) { color: var(--danger); }
 
-/* Dictionary Suggestions (slice 24, research 10 "Dictionary"): the card of chips, and the dashed
-   Turn on card while the setting is off. */
-.hub-suggest {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px;
-  border-radius: var(--r-card);
-  background: var(--tint);
-}
-.hub-suggest-head { display: flex; align-items: center; gap: 10px; }
-.hub-suggest-head > .vc-icon { flex-shrink: 0; color: var(--ink-2); }
-.hub-suggest-title { font-size: 14px; font-weight: 600; color: var(--ink); }
-.hub-suggest-hint { flex-grow: 1; font-size: 13px; color: var(--ink-3); }
-.hub-suggest-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.hub-suggest-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 36px;
-  padding: 0 4px 0 12px;
-  border-radius: 10px;
-  background: var(--panel);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink);
-}
-.hub-suggest-count { margin: 0 6px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
-.hub-suggest-off {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 16px 14px 18px;
-  border-radius: 14px;
-  border: 1px dashed var(--line-2);
-}
-.hub-suggest-off > .vc-icon { flex-shrink: 0; color: var(--ink-3); }
-.hub-suggest-off-text { flex-grow: 1; font-size: 14px; color: var(--ink-2); }
+/* A Learned word's mark (4.1 · 22), after the word on its Dictionary row. */
+.hub-learned { margin-left: 8px; vertical-align: 1px; }
 
-/* Style (ticket 56): one card per kind of app, its Style, a live example and its apps; "Your name". */
+/* Style (ticket 56): one card per kind of app, its Style, a live example and its apps. */
 .hub-style-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
 .hub-style-card {
   display: flex;
@@ -312,8 +345,11 @@ body {
 .hub-style-app:hover { color: var(--ink); background: var(--hover); }
 .hub-style-app:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .hub-style-app-moved { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-2); }
-.hub-style-name { margin-top: 24px; max-width: 420px; }
-.hub-style-name-field { display: flex; flex-direction: column; gap: 6px; border-radius: var(--r-control); }
-.hub-style-name-field .vc-meta { display: inline-flex; align-items: center; gap: 6px; }
+/* Apps set differently (4.1 · 45): under a card's apps; a card whose app is being edited takes the whole row. */
+.hub-style-apart { display: flex; flex-direction: column; padding: 4px 12px; border-radius: 12px; background: var(--panel); }
+.hub-style-apart-label { padding-top: 8px; font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.hub-style-card-plain .hub-style-apart { background: var(--tint); }
+.hub-style-card-wide { grid-column: 1 / -1; }
+
 .hub-style-card-plain { background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); }
 .hub-style-card-plain .hub-style-app, .hub-style-card-plain .hub-style-example { background: var(--tint); }
