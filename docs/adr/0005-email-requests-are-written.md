@@ -12,7 +12,7 @@ What was decided (owner, 2026-10-20):
 - **Only with the Rewrite key, never in plain dictation.** The first build read every Dictation in an
   email app for requests, using rules on the words. On three blind sets it rewrote up to 1 in 40
   request-like dictated emails and missed a quarter to two fifths of the requests. Research
-  (`.scratch/v4-ship/research/57-dictation-vs-command.md`) found that no comparable product guesses
+  found that no comparable product guesses
   "write this for me" from free speech by default: Wispr Flow, Willow, Aqua and Superwhisper all put
   it behind a key or mode, and Wispr's own in-stream classifier ships switched off and falls back to
   dictation on any doubt. The owner chose: dictation is never rewritten by construction, and the

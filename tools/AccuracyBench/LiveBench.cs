@@ -92,6 +92,44 @@ public static class LiveBench
         return 0;
     }
 
+    /// <summary>
+    /// Every .wav (16 kHz mono) in <paramref name="folder"/> fed live at speaking pace, as the app hears a
+    /// Dictation, with the limits this PC gets after Setup. Texts and waits go to <paramref name="outFile"/>
+    /// for an outside scorer (Voice Arena's Dictation Bench).
+    /// </summary>
+    public static async Task<int> RunFilesAsync(string pipeline, string folder, string outFile)
+    {
+        using ITranscriptionClient client = Runner.CreateClient(pipeline, Runner.BenchConfig(), PersonalizationStore.Empty);
+        string[] files = Directory.GetFiles(folder, "*.wav").Order(StringComparer.Ordinal).ToArray();
+        if (client is not ILiveTranscription live || files.Length == 0)
+        {
+            Console.Error.WriteLine($"Need an Offline pipeline and .wav files in {folder}.");
+            return 2;
+        }
+
+        if (Runner.LastSmartCleanup is { } smart)
+        {
+            await smart.CheckSpeedIfNeededAsync();
+            Console.WriteLine($"Smart cleanup speed: {smart.CurrentSpeed()}");
+        }
+
+        await client.PrewarmConnectionAsync();
+        await client.TranscribeAsync(File.ReadAllBytes(files[0]));
+
+        var rows = new SortedDictionary<string, object>(StringComparer.Ordinal);
+        foreach (string file in files)
+        {
+            string id = Path.GetFileNameWithoutExtension(file);
+            var clip = new LongClip(id, LongClip.Read(file), File.ReadAllBytes(file), string.Empty, []);
+            (string text, double wait) = await FeedLiveAsync(live, clip);
+            rows[id] = new { text, wait, seconds = clip.Seconds };
+            Console.WriteLine($"  {id}  {clip.Seconds,5:0.0} s  wait {wait:0.00} s  {text.ReplaceLineEndings(" / ")}");
+            File.WriteAllText(outFile, System.Text.Json.JsonSerializer.Serialize(rows));
+        }
+
+        return 0;
+    }
+
     /// <summary>The dev clips in id order, joined <paramref name="clipsPerDictation"/> at a time.</summary>
     internal static List<LongClip> JoinClips(ScriptSet set, int clipsPerDictation, int maxDictations) =>
         set.Scripts.Where(s => File.Exists(set.AudioPath(s))).OrderBy(s => s.Id, StringComparer.Ordinal)
@@ -192,7 +230,7 @@ public static class LiveBench
                 string.Join(" ", group.Select(s => s.Text)), group.SelectMany(s => s.Terms).ToArray());
         }
 
-        private static float[] Read(string path)
+        internal static float[] Read(string path)
         {
             using var reader = new WaveFileReader(path);
             ISampleProvider provider = reader.ToSampleProvider();

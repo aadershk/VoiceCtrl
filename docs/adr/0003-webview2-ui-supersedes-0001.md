@@ -12,7 +12,7 @@ support), and over Electron and Tauri (the same web UI, but Core would have to m
 sidecar and IPC boundary). Measured cost on a hello-world: about 280 MB private RAM against 120
 MB for WPF, with the same warm start time (about 0.6 s). The Overlay is gated by a spike (show
 latency at most 50 ms, no focus change, 60 fps, click-through while hidden); if it fails, the
-Overlay alone stays native WPF. Evidence: .scratch/v4-overhaul/research/05-ui-technology-options.md.
+Overlay alone stays native WPF.
 
 **Addendum (2026-09-29, committed with the WebView2 host):** the Overlay spike passed (VED-20),
 so the WPF fallback is not used. Its three construction rules are part of this decision: the

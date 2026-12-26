@@ -7,6 +7,7 @@ const string Usage = """
       record                         read the scripts into the microphone; resumable
       run <pipeline> [--dict]        replay the clips; pipeline = parakeet-v2 | parakeet-v3 | whisper-turbo | gemini
       files <pipeline> <folder> <out.json>   every .wav in a folder through an Offline pipeline, texts by file name (4.1 · 61)
+      live-files <pipeline> <folder> <out.json>   every 16 kHz .wav fed live at speaking pace, texts and waits by file name
       replay <pipeline>              re-apply the current Dictionary corrector to a saved raw run (no audio)
       screen <pipeline>              Names from screen on a saved raw run: each clip's names on a made-up window, with and without a crowd or a busy inbox,
                                      then screen-texts.txt, words said as they are (4.1 · 21, 64)
@@ -50,6 +51,9 @@ switch (args[0])
 
     case "files" when args.Length >= 4:
         return await Runner.RunFilesAsync(args[1], args[2], args[3]);
+
+    case "live-files" when args.Length >= 4:
+        return await LiveBench.RunFilesAsync(args[1], args[2], args[3]);
 
     case "replay" when args.Length >= 2:
         return Runner.Replay(set, args[1]);
